@@ -428,6 +428,7 @@ describe("reads and health", () => {
     const issue = {
       id: "i1",
       title: "No market data for 1 holding",
+      messageKey: "issue:no_market_data",
       params: { count: 1 },
       fixAction: { id: "sync_prices", label: "Sync Prices", payload: ["s1"] },
       navigateAction: { route: "/settings/market-data", label: "Review" },

@@ -80,7 +80,16 @@ interface Health {
 function slimIssue(issue: Issue): Issue {
   const { affectedItems } = issue;
   return {
-    ...omit(issue, "diagnostics", "navigateAction", "params", "code", "dataHash", "timestamp"),
+    ...omit(
+      issue,
+      "diagnostics",
+      "navigateAction",
+      "messageKey",
+      "params",
+      "code",
+      "dataHash",
+      "timestamp",
+    ),
     ...(affectedItems && { affectedItems: affectedItems.map((item) => omit(item, "route")) }),
   };
 }

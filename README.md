@@ -6,12 +6,12 @@ It reaches every app feature, including the ones the MCP endpoint does not
 expose yet. It is for people in a terminal and for AI agents (Claude Code)
 that work through a shell.
 
-- `wf call <command>` runs any of the 322 commands in the web app's contract.
+- `wf call <command>` runs any command in the web app's contract.
 - Curated subcommands (`wf sync`, `wf rebalance`, ...) cover common tasks.
 - Output is JSON on stdout (pipe it to `jq`). Errors go to stderr.
 
 The contract is vendored unchanged from the upstream tag in
-[`UPSTREAM_TAG`](UPSTREAM_TAG) (now `v3.10.0`). A weekly workflow opens a PR when
+[`UPSTREAM_TAG`](UPSTREAM_TAG). A weekly workflow opens a PR when
 upstream releases a new version.
 
 ## Install
@@ -61,7 +61,10 @@ wf status
 
 `wf login --url` saves the URL to `~/.config/wf/config.json`. The session token
 goes to `~/.config/wf/session.json` (mode 0600). The password is never written
-to disk. The server sends a refreshed token after half of its lifetime
+to disk. A one-off `--url` or `WF_URL` that names another server leaves the
+saved session alone; `wf login` replaces it.
+
+The server sends a refreshed token after half of its lifetime
 (`WF_AUTH_TOKEN_TTL_MINUTES`, 60 by default) and `wf` stores it, so a session
 that is used at least once per TTL stays alive. After that, run `wf login`
 again.
@@ -78,13 +81,14 @@ Otherwise:
 ```sh
 wf profile list
 wf profile use Work                 # id or name; prompts if the profile has a password
-WF_PROFILE_PASSWORD=... wf profile use Work --save   # --save: unlock it after each login
+WF_PROFILE_PASSWORD=... wf profile use Work --save   # --save: make it the default profile
 printf '%s' "$PW" | wf profile use Work --password-stdin
 wf profile lock
 ```
 
-`wf login --profile <id>` unlocks that profile right after login and saves
-it as the default.
+`wf login --profile <id>` saves that profile as the default and, if it has no
+password, unlocks it right after login. A profile with a password always needs
+`wf profile use`.
 
 A profile with a password locks again after 5 minutes without use (a server
 rule). Then commands exit with code 3 and `PROFILE_LOCKED`; run
@@ -100,37 +104,37 @@ rule). Then commands exit with code 3 and `PROFILE_LOCKED`; run
 | `WF_TOKEN`            | Session token to use instead of the cache. Never written to disk.     |
 | `WF_AGENT_TOKEN`      | MCP access token for `wf activity update`, instead of the stored one. |
 | `WF_CONFIG_DIR`       | Config directory (default `$XDG_CONFIG_HOME/wf` or `~/.config/wf`).   |
-| `WF_DEBUG`            | Show upstream's request logs and stack traces.                        |
+| `WF_DEBUG`            | Show stack traces.                                                    |
 
 `wf config show`, `wf config set url|profile <value>`, `wf config unset <key>`.
 
 ## Commands
 
-| Command                                                                                                                                                                                                                                                                    | What it does                                                                                                                                                                                                                                                                                                                                                                                                         |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `wf login` / `wf logout` / `wf status`                                                                                                                                                                                                                                     | Session; `status` also warns when the server version is not `UPSTREAM_TAG`.                                                                                                                                                                                                                                                                                                                                          |
-| `wf commands [--filter x]`                                                                                                                                                                                                                                                 | The name of every command. With `--filter`, also each one's method, path and the payload type `invoke` reads.                                                                                                                                                                                                                                                                                                        |
-| `wf schema <command>`                                                                                                                                                                                                                                                      | Payload and response types of one command, expanded, with field notes.                                                                                                                                                                                                                                                                                                                                               |
-| `wf call <command> [--args json \| --args-file f \| --args -] [--wait]`                                                                                                                                                                                                    | Runs a command. `-` reads stdin.                                                                                                                                                                                                                                                                                                                                                                                     |
-| `wf sync [--asset id]... [--refetch-all \| --recent-days n]`                                                                                                                                                                                                               | Syncs market data and updates the portfolio.                                                                                                                                                                                                                                                                                                                                                                         |
-| `wf accounts [--all]`                                                                                                                                                                                                                                                      | Accounts, with tracking mode, group and sync provider.                                                                                                                                                                                                                                                                                                                                                               |
-| `wf holdings [--account id [--include-closed]] [--full]`                                                                                                                                                                                                                   | Holdings, cash included: one flat row each, with asset id, symbol, quantity, price, and values and gains in the base currency (plus `fxRate` and `marketValueLocal` for a foreign currency). `--full` returns the server's rows: local values, lots, classifications and so on.                                                                                                                                      |
-| `wf activity search [filters]`                                                                                                                                                                                                                                             | Activities, newest first. Filters: `--account`, `--type`, `--id` (each repeatable), `--from`, `--to`, `--needs-review` or `--reviewed`, `--asset`, `--page`, `--page-size` (default 20). Each row has only `id`, `accountId`, `assetId`, `assetSymbol`, `activityType`, `subtype`, `status`, `date`, `quantity`, `unitPrice`, `amount`, `fee`, `currency`, `fxRate` and `needsReview`; `--full` returns every field. |
-| `wf activity update <id> [--field value]... [--dry-run]`                                                                                                                                                                                                                   | Corrects activity fields with the server's own rules; `--updates` for a batch. Needs `wf agent-token create`.                                                                                                                                                                                                                                                                                                        |
-| `wf agent-token create\|show\|delete`                                                                                                                                                                                                                                      | The access token for the server's MCP endpoint, which `activity update` uses.                                                                                                                                                                                                                                                                                                                                        |
-| `wf activity delete <id>... [--dry-run]`                                                                                                                                                                                                                                   | Deletes up to 100 activities. One leg of a linked transfer deletes both.                                                                                                                                                                                                                                                                                                                                             |
-| `wf activity void <id>... [--dry-run]`                                                                                                                                                                                                                                     | Voids posted activities: kept, but out of holdings, cash and performance.                                                                                                                                                                                                                                                                                                                                            |
-| `wf activity restore <id>... [--dry-run]`                                                                                                                                                                                                                                  | Posts voided activities again.                                                                                                                                                                                                                                                                                                                                                                                       |
-| `wf health [--refresh]`                                                                                                                                                                                                                                                    | Health Center status; `--refresh` runs the checks first. Each issue's `diagnostics`, routes and translation keys are left out unless `--full`.                                                                                                                                                                                                                                                                       |
-| `wf rebalance [--target id\| Drift against an allocation target (`--holdings`adds the holdings); with`--cash`, a plan to invest new money (`--account`if the target has no single account;`--mode invest_cash\|rebalance`). Category colours are left out unless `--full`. |
-| `wf spending report [--from d] [--to d] [--account id]...`                                                                                                                                                                                                                 | Spending report (default: this month so far). The per-day totals (`byDay`, `byDayByCategory`) are left out unless `--full`.                                                                                                                                                                                                                                                                                          |
-| `wf budget [--period YYYY-MM]`                                                                                                                                                                                                                                             | Budget snapshot: totals, then each group and its categories with target, actual and remaining. Categories with no target and no spending are left out. `--full` returns the server's `{state, computed}`.                                                                                                                                                                                                            |
-| `wf alt-asset value <id> <amount> [--date d] [--notes t]`                                                                                                                                                                                                                  | Records a valuation for a property, vehicle, and so on.                                                                                                                                                                                                                                                                                                                                                              |
+| Command                                                                                                      | What it does                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wf login` / `wf logout` / `wf status`                                                                       | Session; `status` also warns when the server version is not `UPSTREAM_TAG`.                                                                                                                                                                                                                                                                                                                                          |
+| `wf commands [--filter x]`                                                                                   | The name of every command. With `--filter`, also each one's method, path and the payload type `invoke` reads.                                                                                                                                                                                                                                                                                                        |
+| `wf schema <command>`                                                                                        | Payload and response types of one command, expanded, with field notes.                                                                                                                                                                                                                                                                                                                                               |
+| `wf call <command> [--args json \| --args-file f \| --args -] [--wait]`                                      | Runs a command. `-` reads stdin.                                                                                                                                                                                                                                                                                                                                                                                     |
+| `wf sync [--asset id]... [--refetch-all \| --recent-days n]`                                                 | Syncs market data and updates the portfolio.                                                                                                                                                                                                                                                                                                                                                                         |
+| `wf accounts [--all]`                                                                                        | Accounts, with tracking mode, group and sync provider.                                                                                                                                                                                                                                                                                                                                                               |
+| `wf holdings [--account id [--include-closed]] [--full]`                                                     | Holdings, cash included: one flat row each, with asset id, symbol, quantity, price, and values and gains in the base currency (plus `fxRate` and `marketValueLocal` for a foreign currency). `--full` returns the server's rows: local values, lots, classifications and so on.                                                                                                                                      |
+| `wf activity search [filters]`                                                                               | Activities, newest first. Filters: `--account`, `--type`, `--id` (each repeatable), `--from`, `--to`, `--needs-review` or `--reviewed`, `--asset`, `--page`, `--page-size` (default 20). Each row has only `id`, `accountId`, `assetId`, `assetSymbol`, `activityType`, `subtype`, `status`, `date`, `quantity`, `unitPrice`, `amount`, `fee`, `currency`, `fxRate` and `needsReview`; `--full` returns every field. |
+| `wf activity update <id> [--field value]... [--dry-run]`                                                     | Corrects activity fields with the server's own rules; `--updates` for a batch. Needs `wf agent-token create`.                                                                                                                                                                                                                                                                                                        |
+| `wf agent-token create\|show\|delete`                                                                        | The access token for the server's MCP endpoint, which `activity update` uses.                                                                                                                                                                                                                                                                                                                                        |
+| `wf activity delete <id>... [--dry-run]`                                                                     | Deletes up to 100 activities. One leg of a linked transfer deletes both.                                                                                                                                                                                                                                                                                                                                             |
+| `wf activity void <id>... [--dry-run]`                                                                       | Voids posted activities: kept, but out of holdings, cash and performance.                                                                                                                                                                                                                                                                                                                                            |
+| `wf activity restore <id>... [--dry-run]`                                                                    | Posts voided activities again.                                                                                                                                                                                                                                                                                                                                                                                       |
+| `wf health [--refresh]`                                                                                      | Health Center status; `--refresh` runs the checks first, in the app's timezone (the machine's if none is set). Each issue's `diagnostics`, routes and translation keys are left out unless `--full`.                                                                                                                                                                                                                 |
+| `wf rebalance [--target id\|name] [--cash n [--account id] [--mode invest_cash\|rebalance] [--asset id]...]` | Drift against an allocation target (`--holdings` adds the holdings). With `--cash`, also a plan to invest new money; pass `--account` if the target has no single account. Category colours are left out unless `--full`.                                                                                                                                                                                            |
+| `wf spending report [--from d] [--to d] [--account id]...`                                                   | Spending report (default: this month so far). The per-day totals (`byDay`, `byDayByCategory`) are left out unless `--full`.                                                                                                                                                                                                                                                                                          |
+| `wf budget [--period YYYY-MM]`                                                                               | Budget snapshot: totals, then each group and its categories with target, actual and remaining. Categories with no target and no spending are left out. `--full` returns the server's `{state, computed}`.                                                                                                                                                                                                            |
+| `wf alt-asset value <id> <amount> [--date d] [--notes t]`                                                    | Records a valuation for a property, vehicle, and so on.                                                                                                                                                                                                                                                                                                                                                              |
 
 Add `--table` before or after the command for a human-readable table.
 Add `--fields a,b.c` to print only some fields of each row (dotted paths;
-for `activity search`, of each row in `data`). It works on every command,
-`wf call` included.
+for `activity search`, of each row in `data`). In `{dryRun, rows}` and
+`{result, wait}` output it picks top-level keys and does not filter the rows.
 
 ### Waiting for the recalculation
 
@@ -139,7 +143,8 @@ background. With `--wait`, `wf` follows the server's event stream (as the web
 app does) and returns when that update has finished, so the next read sees
 the new numbers. `--wait` works on `wf call` (not on read-only GET commands),
 `wf sync`, `wf alt-asset value`, and `wf activity update|delete|void|restore`.
-`--wait-timeout <seconds>` defaults to 300.
+`--wait-timeout <seconds>` defaults to 300. Without `--wait`, `wf sync` returns
+as soon as the server queues the job.
 
 The output gets a `wait` object: `{status: "complete" | "error" | "timeout",
 seconds, error?, marketSync?}`. `marketSync` is the server's quote sync result
@@ -186,8 +191,6 @@ without MCP.
 
 ### Delete, void and restore
 
-These follow the same rules as the MCP tools `prepare_activity_deletions`,
-`commit_activity_deletions` and the `void` field of the activity update tools.
 Run them with `--dry-run` first: the preview reads each activity and the other
 leg of a linked transfer, and writes nothing.
 
@@ -202,20 +205,14 @@ leg of a linked transfer, and writes nothing.
 - `delete` warns when an activity came from a broker sync, which may add it
   back. Void it instead to keep it out for good: broker syncs keep it void.
 
-`wf health --refresh` runs the checks in the timezone set in the app, as the
-MCP tool does, and falls back to the machine's timezone when none is set.
-
-`wf sync` returns as soon as the server queues the job. The server syncs
-quotes and then recalculates the portfolio in the background.
-
 ### Exit codes
 
-| Code | Meaning                                                                |
-| ---- | ---------------------------------------------------------------------- |
-| 0    | OK                                                                     |
-| 1    | Server error, or the server cannot be reached                          |
-| 2    | Usage error: bad flags, bad JSON, unknown command, missing payload key |
-| 3    | Auth: not logged in, session expired, or no unlocked profile           |
+| Code | Meaning                                                                                      |
+| ---- | -------------------------------------------------------------------------------------------- |
+| 0    | OK                                                                                           |
+| 1    | Server error or unreachable, a refused or failed row, or a `--wait` that failed or timed out |
+| 2    | Usage error: bad flags, bad JSON, unknown command, missing payload key                       |
+| 3    | Auth: not logged in, session expired, or no unlocked profile                                 |
 
 ## Agent skill
 
@@ -226,8 +223,7 @@ payload. To install it for Claude Code:
 
 ```sh
 mkdir -p ~/.claude/skills
-cp -r skills/wealthfolio ~/.claude/skills/
-# or from anywhere, after `npm install -g .`:
+# after npm install -g
 cp -r "$(npm root -g)/wealthfolio-cli/skills/wealthfolio" ~/.claude/skills/
 ```
 
@@ -241,7 +237,6 @@ wf commands --filter holding | jq -r '.[] | .name'
 wf schema create_activity | jq -r .payloadType
 
 # Accounts, then holdings of the first one
-wf call get_accounts | jq -r '.[] | "\(.id)\t\(.name)\t\(.currency)"'
 id=$(wf call get_accounts | jq -r '.[0].id')
 wf holdings --account "$id" --fields symbol,quantity,marketValue
 
@@ -254,15 +249,16 @@ wf holdings --account <id>
 
 # Find activities waiting for review, preview voiding them, then void
 ids=$(wf activity search --needs-review | jq -r '.data[] | select(.status == "POSTED") | .id')
-wf activity void $ids --dry-run | jq '.rows[] | {activityId, status, newStatus, error}'
-wf activity void $ids
+echo "$ids" | xargs wf activity void --dry-run | jq '.rows[] | {activityId, status, newStatus, error}'
+echo "$ids" | xargs wf activity void
 
 # Correct a trade's price: preview (with the derived total), then apply
-wf activity update "$id" --unit-price 110 --dry-run | jq '.rows[0].changes'
-wf activity update "$id" --unit-price 110 --wait
+act=$(wf activity search --type BUY | jq -r '.data[0].id')
+wf activity update "$act" --unit-price 110 --dry-run | jq '.rows[0].changes'
+wf activity update "$act" --unit-price 110 --wait
 
 # Check before acting
-wf status >/dev/null 2>&1 || wf login
+wf status | jq -e .authenticated >/dev/null || wf login
 ```
 
 The payload is the object the web app passes to `invoke`, not the HTTP body.
@@ -274,14 +270,6 @@ For example, `update_account` takes `{"accountUpdate": {...}}`.
   and expects, expanded, with the upstream doc comments;
 - `source`: that call in the upstream frontend.
 
-`payloadType` is what the web app sends, not the server's own contract. The
-server can require a field the app always sends: `create_account` needs
-`isDefault` and `isActive`, which the type marks optional. When the server
-rejects a payload, `wf` prints its message, which names the missing or wrong
-field (``missing field `isDefault` ``). `wf` also refuses to send a request
-when a required id is missing (it would otherwise call, for example,
-`DELETE /accounts/undefined`).
-
 Do not open the server's SQLite database directly. Writes through the API
 trigger valuation recalculation; direct writes skip it and can break on
 migrations.
@@ -289,29 +277,10 @@ migrations.
 ## How it works
 
 `vendor/upstream/<tag>/adapters/web/core.ts` is the web app's REST adapter,
-copied unchanged: a `COMMANDS` map and an `invoke(command, payload)` switch
-that builds each URL, query and body. `wf call` runs that `invoke`. Its
-browser imports resolve to small Node shims in `src/shims/` (tsconfig `paths`
-for `tsc`, aliases in `shims.config.ts` for the bundler and tests):
-
-- `profileFetch` adds the server URL, `Authorization: Bearer`, the
-  `x-wf-profile-scope` header and the owner cookie, and stores a refreshed
-  `Set-Cookie` token.
-- `notifyUnauthorized` throws an auth error (exit code 3).
-
-`wf activity update` is the one command that does not go through `invoke`.
-`src/mcp.ts` is a small Streamable HTTP client for the server's `/mcp`
-endpoint. It sends the agent token and the `x-wf-profile-id` header, and
-reads the JSON-RPC reply from the SSE response.
-
-`vendor/upstream/<tag>/SOURCE.json` holds the upstream commit and file hashes;
-a test fails if a vendored file is edited. `config/timeouts.json` is also copied
-from upstream, because the vendored `invoke-timeout.ts` imports it by relative
-path. `payloads.json` is extracted from the switch by
-`scripts/extract-payloads.mjs`. `schemas.json` comes from
-`scripts/extract-schemas.mjs`, which runs the TypeScript checker over the
-upstream frontend source (with zod at upstream's version) and expands the
-types at each typed `invoke` call. `vendor.sh` needs `node` and `npm` for it.
+copied unchanged, and `wf call` runs its `invoke(command, payload)`. Its browser
+imports resolve to small Node shims in `src/shims/`. Do not edit `vendor/`;
+[upgrade it](#upgrading-upstream) instead. `wf activity update` is the exception:
+it calls the server's `/mcp` endpoint through `src/mcp.ts`.
 
 ## Development
 
@@ -352,33 +321,30 @@ with `WF_TEST_CA_BUNDLE=<file>` when that proxy has its own CA.
 ### Upgrading upstream
 
 ```sh
-scripts/vendor.sh v3.11.0           # copies files, copies config/timeouts.json, rewrites UPSTREAM_TAG and src/contract.ts
+scripts/vendor.sh <tag>             # copies files, copies config/timeouts.json, rewrites UPSTREAM_TAG and src/contract.ts
 ```
 
-`vendor.sh` stops if `core.ts` imports a module that has no shim yet. The
-`Upstream drift` workflow does this weekly: it re-vendors, runs every check
-(the integration test runs against the new image), and opens a PR with the
-`core.ts` and timeout policy (`invoke-timeout.ts`, `config/timeouts.json`)
-diffs. For it to open PRs, enable _Settings → Actions → General → Allow GitHub
+`vendor.sh` needs `node` and `npm`, and stops if `core.ts` imports a module that
+has no shim yet. The `Upstream drift` workflow does this weekly: it re-vendors,
+runs the type check, unit tests, build and integration tests (against the new
+image), and opens a PR with the diffs of the vendored adapter files and
+`config/timeouts.json`. For it to open PRs, enable _Settings → Actions → General → Allow GitHub
 Actions to create and approve pull requests_. PRs opened by the workflow token
 do not start CI on their own; push a commit or re-run CI on the PR before
-merging. When `core.ts` and the timeout policy are unchanged and every check
-passed, the workflow starts CI itself and sets the PR to auto-merge, which
+merging. When none of those files changed and every check passed, the workflow
+starts CI itself and sets the PR to auto-merge, which
 needs _Settings → General → Pull Requests → Allow auto-merge_.
 
 ### Releasing
 
 ```sh
-npm version 0.2.0 -m "Release %s"   # bumps package.json, commits, tags v0.2.0
+npm version X.Y.Z -m "Release %s"   # bumps package.json, commits, tags vX.Y.Z
 git push --follow-tags
 ```
 
-The `Release` workflow runs on the tag. It checks that the tag matches
-`package.json`, runs the checks, builds, installs the packed tarball as a
-smoke test, and creates a GitHub release with `wealthfolio-cli-<version>.tgz`,
-`wealthfolio-cli.tgz` and `wf.js` attached. The CLI has its own version; the
-release title names the Wealthfolio version from `UPSTREAM_TAG`, for example
-`v0.2.0 (Wealthfolio v3.10.0)`.
+The `Release` workflow checks that the tag matches `package.json`, then creates a
+GitHub release with the npm tarball and `wf.js`. The CLI has its own version;
+the release title also names the Wealthfolio version from `UPSTREAM_TAG`.
 
 ## License
 

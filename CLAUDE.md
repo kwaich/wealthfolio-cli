@@ -1,7 +1,5 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
 `wf` is a Node CLI (TypeScript, ESM, Node 20+) for a self-hosted Wealthfolio server. It calls the same REST API as the web app, using the web app's own adapter code, vendored unchanged.
 
 ## Commands
@@ -10,7 +8,7 @@ Use pnpm (`packageManager` pins the version).
 
 ```sh
 pnpm install
-pnpm lint && pnpm format:check && pnpm typecheck && pnpm test   # what CI runs, plus build
+pnpm lint && pnpm format:check && pnpm typecheck && pnpm test   # CI also builds and runs the integration tests
 pnpm build                              # tsup -> dist/wf.js, one bundled file
 node dist/wf.js --version
 
@@ -33,17 +31,15 @@ scripts/bench-seed.sh           # once per server; WF_TEST_PROXY=1 on test-serve
 scripts/bench.sh main           # Markdown table: main vs dist/wf.js
 ```
 
-CI also fails if `vendor/`, `config/`, `src/contract.ts` or `UPSTREAM_TAG` differ from what is committed (`git diff --exit-code`).
-
 ## Architecture
 
-**The vendored contract.** `vendor/upstream/<tag>/adapters/web/core.ts` is upstream's web adapter: a `COMMANDS` map (command name -> method and path) and an `invoke(command, payload)` switch that builds each request. Never edit files in `vendor/`, `config/`, `src/contract.ts` or `UPSTREAM_TAG` by hand. (`config/timeouts.json` is upstream's timeout policy, which the vendored `invoke-timeout.ts` imports by relative path.) `scripts/vendor.sh <tag>` regenerates them, and a unit test checks the files against the hashes in `SOURCE.json`. `src/contract.ts` re-exports `COMMANDS`, `invoke`, `PAYLOADS` and `SCHEMAS` from the current tag. To fix how the CLI uses the contract, change the CLI code or the shims, never the vendored code.
+**The vendored contract.** `vendor/upstream/<tag>/adapters/web/core.ts` is upstream's web adapter: a `COMMANDS` map (command name -> method and path) and an `invoke(command, payload)` switch that builds each request. Never edit files in `vendor/`, `config/`, `src/contract.ts` or `UPSTREAM_TAG` by hand. (`config/timeouts.json` is upstream's timeout policy, which the vendored `invoke-timeout.ts` imports by relative path.) `scripts/vendor.sh <tag>` regenerates them. A unit test checks only the copied files listed in `SOURCE.json` against their hashes; it does not catch edits to the generated files (`adapters/types.ts`, `payloads.json`, `schemas.json`, `src/contract.ts`). `src/contract.ts` re-exports `COMMANDS`, `invoke`, `PAYLOADS` and `SCHEMAS` from the current tag. To fix how the CLI uses the contract, change the CLI code or the shims, never the vendored code.
 
-**Shims replace upstream's browser imports.** `core.ts` imports `@/features/profiles/session` and `@/lib/auth-token`. These resolve to `src/shims/*`, and the aliases are in two places that must stay in sync: `tsconfig.json` `paths` (for `tsc`) and `shims.config.ts` (for tsup and vitest). `vendor.sh` stops if `core.ts` gets a new import; that needs a new shim in both places and an update to `EXPECTED_IMPORTS` in the script. The `profileFetch` shim sends every request through `src/transport.ts`.
+**Shims replace upstream's browser imports.** `core.ts` imports `@/features/profiles/session`, `@/lib/auth-token`, `@/lib/backend-error` and `@/lib/types`. These resolve to `src/shims/*`, through `tsconfig.json` `paths`, which `tsc`, tsup and vitest (`resolve.tsconfigPaths`) all read. `vendor.sh` stops if `core.ts` gets a new import; that needs a new shim, a `paths` entry and an update to `EXPECTED_IMPORTS` in the script. The `profileFetch` shim sends every request through `src/transport.ts`.
 
-**Request flow.** `Client.open()` (`src/client.ts`) resolves the URL (`--url` > `WF_URL` > config file), loads the cached session from `src/store.ts`, and installs a module-level transport (`setTransport`). `Client.invoke()` checks the command against `COMMANDS` and calls the upstream `invoke`, which calls `profileFetch`, which calls `transport.send()`. `send()` adds the Bearer token, the profile scope header and the owner cookie. It saves a refreshed `wf_session` token from `Set-Cookie` through `onChange` (not when the token comes from `WF_TOKEN`). It also refuses URLs that contain `undefined`/`null`, because a missing payload key in the vendored template strings produces such URLs, and the server can answer 200 to them.
+**Request flow.** `Client.open()` (`src/client.ts`) resolves the URL (`--url` > `WF_URL` > config file), loads the cached session from `src/store.ts`, and installs a module-level transport (`setTransport`). `Client.invoke()` checks the command against `COMMANDS` and calls the upstream `invoke`, which calls `profileFetch`, which calls `transport.send()`. `send()` adds the Bearer token, the profile scope header and the owner cookie. It saves a refreshed `wf_session` token from `Set-Cookie` through `onChange` (not when the token comes from `WF_TOKEN`, or when a one-off `--url`/`WF_URL` names another server than the saved session). It also refuses URLs that contain `undefined`/`null`, because a missing payload key in the vendored template strings produces such URLs, and the server can answer 200 to them.
 
-**Commands.** `src/program.ts` builds the commander tree: login/logout/status, config, the generic `commands`/`schema`/`call`, and profile. It then calls the `register*` functions in `src/commands/` for the curated subcommands (reads, activity, agent-token, sync/rebalance/spending/alt-asset). Curated commands are thin wrappers that call `client.invoke(...)` and print through `output()` in `src/context.ts`. Output is JSON on stdout, or a table with `--table`. Agents pay for every byte, so the big reads are trimmed: `wf holdings` drops `instrument.classifications`, `instrument.notes` and `metadata` unless `--full`, `wf health` drops each issue's `diagnostics` unless `--full`, and `wf activity search` keeps only `BRIEF_FIELDS` (and 20 rows) unless `--full`.
+**Commands.** `src/program.ts` builds the commander tree: login/logout/status, config, the generic `commands`/`schema`/`call`, and profile. It then calls the `register*` functions in `src/commands/` for the curated subcommands (reads, activity, agent-token, sync/rebalance/spending/budget/alt-asset). Curated commands are thin wrappers that call `client.invoke(...)` and print through `output()` in `src/context.ts`. Output is JSON on stdout, or a table with `--table`. Agents pay for every byte, so the big reads are trimmed: unless `--full`, `wf holdings` prints one flat row per holding, `wf health` drops each issue's `diagnostics` and web-app fields, `wf budget` prints only the computed side, and `wf activity search` keeps only `BRIEF_FIELDS` (20 rows by default).
 **The exception: `wf activity update`** does not use `invoke`. It calls the server's MCP tools (`prepare/commit_activity_updates`) through the minimal Streamable HTTP client in `src/mcp.ts`. It authenticates with a personal access token (`wf agent-token`), not the login session. `src/events.ts` reads the server's SSE event stream, and `src/wait.ts` uses it so that commands can wait for the background portfolio recalculation.
 
 **Errors and exit codes.** Throw `UsageError` (2), `AuthError` (3) or `ServerError` (1) from `src/errors.ts`, with an optional hint. `src/main.ts` turns them into `error:`/`hint:` lines on stderr and the exit code. Other errors exit with 1. Agents depend on these codes (see README and the skill).

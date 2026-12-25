@@ -55,7 +55,11 @@ case "${1:-}" in
     exit 1
     ;;
   down)
-    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    # A missing container is fine (older Docker reports it); other failures are not.
+    if ! err="$(docker rm -f "$NAME" 2>&1 >/dev/null)" && [[ $err != *"No such container"* ]]; then
+      echo "$err" >&2
+      exit 1
+    fi
     ;;
   *)
     echo "usage: $0 up|down" >&2

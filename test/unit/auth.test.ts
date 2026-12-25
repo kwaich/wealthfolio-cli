@@ -373,6 +373,13 @@ describe("login edge cases", () => {
     expect(res.stderr).toContain("user name or password");
     expect(res.stderr).not.toContain("hunter2");
   });
+
+  it("does not echo a password in a URL that has no scheme", async () => {
+    server();
+    const res = await run("login", "--url", "me:hunter2@wf.test");
+    expect(res.code).toBe(2);
+    expect(res.stderr).not.toContain("hunter2");
+  });
 });
 
 describe("logout with WF_TOKEN", () => {

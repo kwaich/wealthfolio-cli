@@ -117,7 +117,7 @@ export function normalizeUrl(raw: string): string {
     url = new URL(raw);
   } catch {
     throw new UsageError(
-      `Invalid server URL: ${raw}`,
+      `Invalid server URL${raw.includes("@") ? "" : `: ${raw}`}`,
       "Use a full URL, for example http://localhost:8088",
     );
   }
@@ -126,7 +126,9 @@ export function normalizeUrl(raw: string): string {
     throw new UsageError("Server URL must not contain a user name or password.");
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new UsageError(`Server URL must use http or https: ${raw}`);
+    // Without a scheme, "user:password@host" parses as the protocol "user:".
+    const shown = raw.includes("@") ? "" : `: ${raw}`;
+    throw new UsageError(`Server URL must use http or https${shown}`);
   }
   // Accept a pasted .../api/v1 and keep any reverse-proxy path prefix.
   const path = url.pathname.replace(/\/+$/, "").replace(/\/api\/v1$/, "");

@@ -42,6 +42,15 @@ describe("wf status", () => {
     expect(res.stderr).toContain("HTML page");
   });
 
+  it("reports a 401 on the public status route without suggesting wf login", async () => {
+    mockFetch(() => new Response("", { status: 401, statusText: "Unauthorized" }));
+    const res = await run("status");
+    expect(res.code).toBe(1);
+    expect(res.json()).toMatchObject({ reachable: false });
+    expect(res.stderr).not.toContain("wf login");
+    expect((res.json() as { error: string }).error).toContain("proxy");
+  });
+
   it("exits 1 when the server is down", async () => {
     mockFetch(() => Promise.reject(new TypeError("fetch failed")));
     const res = await run("status");

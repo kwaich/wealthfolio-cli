@@ -153,7 +153,15 @@ export class Client {
   }
 
   async authStatus(): Promise<AuthStatus> {
-    return this.json<AuthStatus>(await send(`${API}/auth/status`));
+    const res = await send(`${API}/auth/status`);
+    // This route needs no login, so a 401 comes from something in front of the server.
+    if (res.status === 401) {
+      throw new ServerError(
+        "The server refused a request that needs no login (401). A proxy may be in front of it.",
+        res.status,
+      );
+    }
+    return this.json<AuthStatus>(res);
   }
 
   /** True when the server accepts the cached token (or needs none). */

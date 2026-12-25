@@ -24,7 +24,8 @@ npm install -g https://github.com/kwaich/wealthfolio-cli/releases/latest/downloa
 
 Run the same command again to update. For a fixed version, use
 `.../releases/download/v0.1.0/wealthfolio-cli-0.1.0.tgz`. Each release also
-has `wf.js`, the CLI as one file with no dependencies, if you do not want npm:
+has `wf.js`, the CLI as one file with no dependencies, if you do not want npm
+(on its own it needs Node.js 20.19+ or 22.7+):
 
 ```sh
 curl -fsSL -o ~/.local/bin/wf https://github.com/kwaich/wealthfolio-cli/releases/latest/download/wf.js
@@ -62,7 +63,8 @@ wf status
 `wf login --url` saves the URL to `~/.config/wf/config.json`. The session token
 goes to `~/.config/wf/session.json` (mode 0600). The password is never written
 to disk. A one-off `--url` or `WF_URL` that names another server leaves the
-saved session alone; `wf login` replaces it.
+saved session alone; `wf login` replaces it. While `WF_TOKEN` is set, commands
+use it instead of the saved session, and `wf login` and `wf logout` say so.
 
 The server sends a refreshed token after half of its lifetime
 (`WF_AUTH_TOKEN_TTL_MINUTES`, 60 by default) and `wf` stores it, so a session
@@ -99,7 +101,7 @@ rule). Then commands exit with code 3 and `PROFILE_LOCKED`; run
 | Variable              | Use                                                                   |
 | --------------------- | --------------------------------------------------------------------- |
 | `WF_URL`              | Server URL. Overrides the config file; `--url` overrides both.        |
-| `WF_PASSWORD`         | Password for `wf login`.                                              |
+| `WF_PASSWORD`         | Password for `wf login`; `--password-stdin` wins over it.             |
 | `WF_PROFILE_PASSWORD` | Profile password for `wf profile use`.                                |
 | `WF_TOKEN`            | Session token to use instead of the cache. Never written to disk.     |
 | `WF_AGENT_TOKEN`      | MCP access token for `wf activity update`, instead of the stored one. |

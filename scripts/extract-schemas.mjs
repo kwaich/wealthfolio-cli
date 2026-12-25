@@ -117,6 +117,7 @@ function render(type, node, depth, seen, optional = false) {
   const name = type.getSymbol()?.getName();
   // Dates are sent as ISO strings by JSON.stringify.
   if (name === "Date") return "string /* ISO date */";
+  if (name === "Uint8Array" || name === "ArrayBuffer") return name;
   if (checker.isArrayType(type)) {
     const [element] = checker.getTypeArguments(type);
     const inner = render(element, node, depth, seen);

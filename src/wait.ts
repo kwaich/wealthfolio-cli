@@ -31,7 +31,7 @@ export async function withWait<T>(
   wrote: (result: T) => boolean = () => true,
 ): Promise<{ result: T; wait?: WaitResult }> {
   if (!opts.wait) return { result: await write() };
-  const watch = await watchPortfolio();
+  const watch = await watchPortfolio(opts.waitTimeout * 1000);
   try {
     const result = await write();
     if (!wrote(result)) return { result };

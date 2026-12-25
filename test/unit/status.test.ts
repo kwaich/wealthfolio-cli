@@ -35,6 +35,13 @@ describe("wf status", () => {
     expect((res.json() as { warnings: string[] }).warnings).toHaveLength(1);
   });
 
+  it("exits 3, not 'unreachable', on a proxy sign-in page", async () => {
+    mockFetch(() => new Response("<html>", { headers: { "content-type": "text/html" } }));
+    const res = await run("status");
+    expect(res.code).toBe(3);
+    expect(res.stderr).toContain("HTML page");
+  });
+
   it("exits 1 when the server is down", async () => {
     mockFetch(() => Promise.reject(new TypeError("fetch failed")));
     const res = await run("status");

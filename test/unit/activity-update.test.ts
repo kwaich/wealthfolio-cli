@@ -414,3 +414,19 @@ describe("wf agent-token delete with WF_TOKEN", () => {
     expect(seen[0]!.headers.authorization).toBe("Bearer same-login");
   });
 });
+
+describe("MCP requests that hang or drop", () => {
+  it("limits every request, and says a timed-out write may have happened", async () => {
+    storeToken();
+    const seen = mcpServer({}, (req) => {
+      const msg = req.body as { method?: string } | undefined;
+      if (msg?.method === "tools/call") throw new DOMException("too slow", "TimeoutError");
+      return undefined;
+    });
+    const res = await run("activity", "update", "a1", "--fee", "1");
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("timed out");
+    expect(res.stderr).toContain("may have happened");
+    expect(seen.filter((r) => r.path === "/mcp").every((r) => r.signal)).toBe(true);
+  });
+});

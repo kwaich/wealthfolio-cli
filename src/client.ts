@@ -60,7 +60,7 @@ function resolveUrl(flag: string | undefined, config: Config) {
 /** One server connection: resolved URL, cached session, and the shared transport. */
 export class Client {
   readonly state: TransportState;
-  private readonly persist: boolean;
+  private persist: boolean;
   /** False while the session file holds a login to another server. */
   private owns: boolean;
 
@@ -82,7 +82,7 @@ export class Client {
     this.persist = envToken === undefined;
     // A one-off --url or WF_URL must not replace that login.
     this.owns = !session || session.url === url || config.url === url;
-    setTransport({ state: this.state, onChange: () => this.save() });
+    setTransport({ state: this.state, onChange: () => this.saveRefreshed() });
   }
 
   profileId?: string;
@@ -107,14 +107,29 @@ export class Client {
     });
   }
 
+  /** A refreshed token arrives with a reply: failing here would hide that the request worked. */
+  private saveRefreshed(): void {
+    try {
+      this.save();
+    } catch (error) {
+      process.stderr.write(`warning: Cannot save the session: ${(error as Error).message}\n`);
+    }
+  }
+
   clear(): void {
     this.reset();
-    if (this.persist && this.owns) clearSession();
+    if (this.owns) clearSession();
+  }
+
+  /** A new login is saved, even when the client was opened with WF_TOKEN. */
+  private claim(): void {
+    this.owns = true;
+    this.persist = true;
   }
 
   /** Login to a server without a password: replaces any saved session. */
   loginWithoutPassword(): void {
-    this.owns = true;
+    this.claim();
     this.clear();
   }
 
@@ -169,7 +184,7 @@ export class Client {
         "A proxy may strip Set-Cookie. Use `wf login --token <jwt>` instead.",
       );
     }
-    this.owns = true;
+    this.claim();
     this.save();
   }
 
@@ -180,7 +195,7 @@ export class Client {
       this.state.token = undefined;
       throw new AuthError("The server rejected the token.");
     }
-    this.owns = true;
+    this.claim();
     this.save();
   }
 

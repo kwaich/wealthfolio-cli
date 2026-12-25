@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BASE, json, mockFetch, run, text, useTempConfig } from "../helpers";
@@ -332,5 +332,79 @@ describe("a reply cut off after the request was sent", () => {
     expect(res.stderr).not.toContain("Bad arguments");
     expect(res.stderr).toContain("may have happened");
     expect(res.code).toBe(1);
+  });
+});
+
+describe("login edge cases", () => {
+  beforeEach(() => {
+    vi.stubEnv("WF_PASSWORD", "secret");
+  });
+
+  it("saves the session even with WF_TOKEN set, and says WF_TOKEN still wins", async () => {
+    vi.stubEnv("WF_TOKEN", "env-token");
+    server();
+    const res = await run("login");
+    expect(res.code).toBe(0);
+    expect(readSession().token).toBe("jwt-1");
+    expect(res.stderr).toContain("WF_TOKEN is set");
+  });
+
+  it.each([["logout"], ["profile", "use", "p1"]])(
+    "%s warns that WF_TOKEN still applies",
+    async (...args) => {
+      vi.stubEnv("WF_TOKEN", "env-token");
+      server();
+      expect((await run(...args)).stderr).toContain("WF_TOKEN is set");
+    },
+  );
+
+  it("refuses an unknown --profile and does not save it", async () => {
+    server();
+    const res = await run("login", "--profile", "Wrok");
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("Personal (p1)");
+    expect((await run("config")).json()).not.toHaveProperty("profile");
+  });
+
+  it("refuses a URL with credentials without printing them", async () => {
+    server();
+    const res = await run("login", "--url", "https://me:hunter2@wf.test");
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("user name or password");
+    expect(res.stderr).not.toContain("hunter2");
+  });
+});
+
+describe("logout with WF_TOKEN", () => {
+  it("still deletes the saved session", async () => {
+    writeSession({ token: "saved" });
+    vi.stubEnv("WF_TOKEN", "env-token");
+    server();
+    expect((await run("logout")).code).toBe(0);
+    expect(() => readSession()).toThrow("ENOENT");
+  });
+});
+
+describe("config and session files", () => {
+  it("says a file cannot be read, not that it cannot be parsed", async () => {
+    mkdirSync(sessionFile());
+    server();
+    const res = await run("status");
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("Cannot read");
+  });
+
+  it("warns, and keeps the result, when a refreshed token cannot be saved", async () => {
+    writeSession({ token: "old" });
+    mockFetch(() => json({ id: "new" }, { cookies: ["wf_session=fresh; Path=/api"] }));
+    chmodSync(cfg.dir(), 0o500);
+    try {
+      const res = await run("call", "create_activity", "--args", '{"activity":{}}');
+      expect(res.code).toBe(0);
+      expect(res.json()).toEqual({ id: "new" });
+      expect(res.stderr).toContain("Cannot save the session");
+    } finally {
+      chmodSync(cfg.dir(), 0o700);
+    }
   });
 });

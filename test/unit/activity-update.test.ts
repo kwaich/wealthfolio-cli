@@ -1,7 +1,8 @@
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { parseUpdates, rowFromFlags } from "../../src/commands/activity-update";
+import { saveAgentToken } from "../../src/store";
 import { json, mockFetch, run, text, useTempConfig, type Recorded } from "../helpers";
 
 const config = useTempConfig();
@@ -39,17 +40,14 @@ const preview = {
 };
 
 function storeToken(): void {
-  writeFileSync(
-    join(config.dir(), "agent-token.json"),
-    JSON.stringify({
-      url: "http://wf.test",
-      profileId: PROFILE,
-      id: "t-1",
-      name: "wf CLI",
-      token: "wfp_secret",
-      scopes: ["activities:read"],
-    }),
-  );
+  saveAgentToken({
+    url: "http://wf.test",
+    profileId: PROFILE,
+    id: "t-1",
+    name: "wf CLI",
+    token: "wfp_secret",
+    scopes: ["activities:read"],
+  });
 }
 
 /** A server whose /mcp answers tools/call with `tools[name]`. */
@@ -191,19 +189,24 @@ describe("wf activity update", () => {
     // One row failed.
     expect(res.code).toBe(1);
     expect(mcpCalls(seen)).toContain("commit_activity_updates");
+    const call = seen.find((r) => (r.body as { method?: string })?.method === "tools/call")!;
+    expect((call.body as { params: { arguments: unknown } }).params.arguments).toEqual({
+      updates: [
+        { activityId: "a1", fee: null },
+        { activityId: "a2", fee: 1 },
+      ],
+    });
   });
 
   it("--wait waits only when a row was applied", async () => {
     storeToken();
-    const events = vi.fn(() => {
-      const body = new ReadableStream<Uint8Array>({
-        start(c) {
-          c.enqueue(encoder.encode("event: portfolio:update-start\ndata: null\n\n"));
-          c.enqueue(encoder.encode("event: portfolio:update-complete\ndata: null\n\n"));
-        },
-      });
-      return new Response(body, { headers: { "content-type": "text/event-stream" } });
-    });
+    const events = () =>
+      new Response(
+        encoder.encode(
+          "event: portfolio:update-start\ndata: null\n\nevent: portfolio:update-complete\ndata: null\n\n",
+        ),
+        { headers: { "content-type": "text/event-stream" } },
+      );
     const server = (updated: unknown[]) =>
       mcpServer({ commit_activity_updates: { updated, errors: [] } }, (req) =>
         req.path === "/api/v1/events/stream" ? events() : undefined,
@@ -214,16 +217,7 @@ describe("wf activity update", () => {
     expect(done.json()).toMatchObject({ wait: { status: "complete" } });
 
     server([]);
-    const none = await run(
-      "activity",
-      "update",
-      "a1",
-      "--fee",
-      "2",
-      "--wait",
-      "--wait-timeout",
-      "1",
-    );
+    const none = await run("activity", "update", "a1", "--fee", "2", "--wait");
     expect(none.json()).not.toHaveProperty("wait");
   });
 
@@ -256,6 +250,38 @@ describe("wf activity update", () => {
   it("refuses ids with flags mixed with --updates", async () => {
     const res = await run("activity", "update", "a1", "--fee", "1", "--updates", "[]");
     expect(res.code).toBe(2);
+    expect(res.stderr).toContain("Give either an id with field flags");
+  });
+
+  it("--table still reports a failed wait", async () => {
+    storeToken();
+    const updated = [{ index: 0, activityId: "a1", changes: [] }];
+    mcpServer({ commit_activity_updates: { updated, errors: [] } }, (req) =>
+      req.path === "/api/v1/events/stream"
+        ? new Response(
+            encoder.encode(
+              'event: portfolio:update-start\ndata: null\n\nevent: portfolio:update-error\ndata: "boom"\n\n',
+            ),
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        : undefined,
+    );
+    const res = await run("--table", "activity", "update", "a1", "--fee", "1", "--wait");
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("boom");
+  });
+
+  it("closes the event stream when the commit reply is malformed", async () => {
+    storeToken();
+    // toolResult(undefined) has no structuredContent and no JSON text.
+    const seen = mcpServer({}, (req) =>
+      req.path === "/api/v1/events/stream"
+        ? new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } })
+        : undefined,
+    );
+    const res = await run("activity", "update", "a1", "--fee", "1", "--wait");
+    expect(res.code).toBe(1);
+    expect(seen.find((r) => r.path === "/api/v1/events/stream")!.signal!.aborted).toBe(true);
   });
 });
 
@@ -280,6 +306,8 @@ describe("wf agent-token", () => {
       }
       return undefined;
     });
+    // The new token is checked, even though this one would win elsewhere.
+    vi.stubEnv("WF_AGENT_TOKEN", "wfp_env");
     const res = await run("agent-token", "create", "--expires-days", "0");
     expect(res.code).toBe(0);
     const create = seen.find((r) => r.path === "/api/v1/agent-access/tokens")!;
@@ -288,6 +316,7 @@ describe("wf agent-token", () => {
       scopes: ["activities:read", "activities:draft", "activities:write"],
     });
     expect(create.headers["x-wf-profile-scope"]).toBe("scope-1");
+    expect(seen.find((r) => r.path === "/mcp")!.headers.authorization).toBe("Bearer wfp_new");
     expect(res.stdout).not.toContain("wfp_new");
     expect(res.json()).toMatchObject({ id: "t-2", profileId: PROFILE, mcp: { ok: true } });
     const path = join(config.dir(), "agent-token.json");
@@ -319,6 +348,28 @@ describe("wf agent-token", () => {
     expect(days).toBeLessThan(91);
   });
 
+  it("names the old token when revoking it fails", async () => {
+    storeToken();
+    mockFetch((req) => {
+      if (req.path === "/api/v1/profiles/get_profile_state") return profileState();
+      if (req.path === "/api/v1/agent-access/tokens") {
+        return req.method === "POST"
+          ? json({ token: "n", id: "t-2", name: "n", scopes: [] })
+          : text("nope", 500);
+      }
+      return text("", 405);
+    });
+    const res = await run("agent-token", "create");
+    expect(res.json()).toMatchObject({ id: "t-2", notRevoked: "t-1" });
+    expect(res.stderr).toContain("t-1");
+  });
+
+  it("refuses an out-of-range --expires-days", async () => {
+    const seen = mockFetch(() => json(null));
+    expect((await run("agent-token", "create", "--expires-days", "1000000000")).code).toBe(2);
+    expect(seen).toHaveLength(0);
+  });
+
   it("delete revokes the stored token on the server and removes the file", async () => {
     storeToken();
     const seen = mockFetch((req) => {
@@ -332,5 +383,34 @@ describe("wf agent-token", () => {
       "DELETE /api/v1/agent-access/tokens/t-1",
     );
     expect((await run("agent-token", "show")).json()).toBeNull();
+  });
+});
+
+describe("wf agent-token delete with WF_TOKEN", () => {
+  const server = () =>
+    mockFetch((req) => {
+      if (req.path === "/api/v1/profiles/get_profile_state") {
+        return json({ profiles: [], session: { profileId: PROFILE, scopeId: "scope-1" } });
+      }
+      if (req.path === "/api/v1/agent-access/tokens") return json([{ id: "t-1" }]);
+      return new Response(null, { status: 204 });
+    });
+
+  it("does not send it to the token's server when it belongs to another one", async () => {
+    storeToken();
+    vi.stubEnv("WF_URL", "http://other.test");
+    vi.stubEnv("WF_TOKEN", "other-login");
+    const seen = server();
+    await run("agent-token", "delete");
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.map((r) => r.headers.authorization)).not.toContain("Bearer other-login");
+  });
+
+  it("uses it when the configured server is the token's server", async () => {
+    storeToken();
+    vi.stubEnv("WF_TOKEN", "same-login");
+    const seen = server();
+    await run("agent-token", "delete");
+    expect(seen[0]!.headers.authorization).toBe("Bearer same-login");
   });
 });

@@ -4,13 +4,8 @@
 // ServerError for every non-OK response except 401, so the vendored invoke
 // never reaches the code below. It only satisfies the import.
 export class BackendError extends Error {
-  constructor(
-    readonly errorCode: string,
-    readonly outcomeUnknown?: boolean,
-  ) {
-    super(errorCode);
-    this.name = "BackendError";
-  }
+  errorCode?: string;
+  outcomeUnknown?: boolean;
 }
 
 export const backendError = (_cause: unknown): BackendError | undefined => undefined;

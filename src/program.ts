@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { Argument, Command, InvalidArgumentError } from "commander";
 import { Client } from "./client";
 import { globals, open, output, VERSION } from "./context";
@@ -8,7 +7,7 @@ import { registerCurated } from "./commands/curated";
 import { registerReads } from "./commands/reads";
 import { COMMANDS, UPSTREAM_TAG } from "./contract";
 import { UsageError } from "./errors";
-import { getSecret, readStdin } from "./prompt";
+import { getSecret, readFileArg, readStdin } from "./prompt";
 import { loadConfig, normalizeUrl, saveConfig, type Config } from "./store";
 import { commandInfo, payloadHint } from "./payloads";
 import { addWaitOptions, withWait, type WaitOptions } from "./wait";
@@ -25,18 +24,14 @@ async function readArgs(opts: {
   let source = "--args";
   if (opts.argsFile !== undefined) {
     source = opts.argsFile;
-    try {
-      text = opts.argsFile === "-" ? await readStdin() : readFileSync(opts.argsFile, "utf8");
-    } catch (error) {
-      throw new UsageError(`Cannot read ${opts.argsFile}: ${(error as Error).message}`);
-    }
+    text = await readFileArg(opts.argsFile);
   } else if (opts.args === "-") {
     source = "stdin";
     text = await readStdin();
   } else {
     text = opts.args;
   }
-  if (text === undefined || text.trim() === "") return undefined;
+  if (text === undefined) return undefined;
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -72,8 +67,7 @@ export function buildProgram(): Command {
     // Must come before subcommands are added: they copy it at creation.
     // main() maps commander errors to exit code 2.
     .exitOverride()
-    .showHelpAfterError()
-    .configureHelp({ sortSubcommands: false });
+    .showHelpAfterError();
 
   program
     .command("login")
@@ -107,16 +101,17 @@ export function buildProgram(): Command {
               "Sign in with a browser, copy the wf_session cookie, then run `wf login --token <jwt>`.",
             );
           } else {
-            client.clear();
+            client.loginWithoutPassword();
           }
         }
         // Saved only now, so a mistyped --url does not replace a working one.
         if (next.url !== config.url || next.profile !== config.profile) saveConfig(next);
         const state = await client.ensureProfile();
+        const used = state.profiles.find((p) => p.id === client.profileId);
         output(cmd, {
           url: client.url,
           authenticated: true,
-          profile: profileOf(state, client.profileId),
+          profile: used ? { id: used.id, name: used.name } : null,
           ...(state.session
             ? {}
             : { profiles: state.profiles, hint: "Run `wf profile use <id>`." }),
@@ -266,7 +261,6 @@ export function buildProgram(): Command {
     .action(async (_opts, cmd: Command) => {
       const client = open(cmd);
       const state = await client.profileState();
-      if (state.session) client.profileId = state.session.profileId;
       const current = state.session?.profileId;
       output(
         cmd,
@@ -321,12 +315,4 @@ export function buildProgram(): Command {
   registerAgentToken(program);
   registerCurated(program);
   return program;
-}
-
-function profileOf(
-  state: { profiles: { id: string; name: string }[] },
-  profileId: string | undefined,
-): { id: string; name: string } | null {
-  const p = state.profiles.find((x) => x.id === profileId);
-  return p ? { id: p.id, name: p.name } : null;
 }

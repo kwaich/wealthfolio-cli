@@ -7,6 +7,7 @@ import { Command, Option } from "commander";
 import type { Client } from "../client";
 import { globals, open, output } from "../context";
 import { UsageError, WfError } from "../errors";
+import { pick } from "../output";
 import type { WaitResult } from "../events";
 import { addWaitOptions, withWait, type WaitOptions } from "../wait";
 import { registerActivityUpdate } from "./activity-update";
@@ -106,7 +107,6 @@ export function isBrokerSynced(a: RawActivity): boolean {
 
 function parseIds(ids: string[]): string[] {
   const trimmed = ids.map((id) => id.trim());
-  if (trimmed.length === 0) throw new UsageError("Give at least one activity id.");
   if (trimmed.length > MAX_BATCH) {
     throw new UsageError(`Batch limited to ${MAX_BATCH} activities, got ${trimmed.length}.`);
   }
@@ -219,6 +219,31 @@ async function planRows<T>(
   return out;
 }
 
+/**
+ * Writes each ready row. A failed write fails only its row, but an auth or
+ * usage error stops them all.
+ */
+async function commitRows<T>(
+  planned: Planned<T>[],
+  dryRun: boolean | undefined,
+  write: (ready: T, row: Row) => Promise<Row>,
+): Promise<Row[]> {
+  const rows: Row[] = [];
+  for (const { row, ready } of planned) {
+    if (!ready || dryRun) {
+      rows.push(row);
+      continue;
+    }
+    try {
+      rows.push(await write(ready, row));
+    } catch (error) {
+      if (error instanceof WfError && error.exitCode !== 1) throw error;
+      rows.push({ ...row, status: "failed", error: errorText(error) });
+    }
+  }
+  return rows;
+}
+
 function summarize(rows: Row[], extra: Record<string, number> = {}) {
   const count = (status: string) => rows.filter((r) => r.status === status).length;
   return {
@@ -252,13 +277,12 @@ function brokerWarning(activity: RawActivity, linked?: RawActivity): string | un
 
 type StatusChange = "void" | "restore";
 
-/** New status for a void or restore, or why it is refused. Mirrors the MCP rules. */
+/** Why a void or restore is refused, if it is. Mirrors the MCP rules. */
 export function planStatus(
   change: StatusChange,
   activity: Pick<RawActivity, "id" | "status">,
   linked?: Pick<RawActivity, "id" | "status">,
-): Status | string {
-  let next: Status;
+): string | undefined {
   if (change === "void") {
     if (activity.status === "VOID") return `Activity ${activity.id} is already void`;
     if (activity.status === "DRAFT" || activity.status === "PENDING") {
@@ -268,12 +292,8 @@ export function planStatus(
         "delete it with `wf activity delete` instead"
       );
     }
-    next = "VOID";
-  } else {
-    if (activity.status !== "VOID") {
-      return `Activity ${activity.id} is not void, so there is nothing to restore`;
-    }
-    next = "POSTED";
+  } else if (activity.status !== "VOID") {
+    return `Activity ${activity.id} is not void, so there is nothing to restore`;
   }
   // Core copies a status change to the other leg of a linked transfer, so a
   // draft leg would be voided, then posted without approval.
@@ -283,7 +303,6 @@ export function planStatus(
       `${linked.id}, is ${linked.status}; void or restore it only when both legs share a status.`
     );
   }
-  return next;
 }
 
 /**
@@ -403,13 +422,9 @@ export function registerActivities(program: Command): void {
           ...(review === undefined ? {} : { needsReviewFilter: review }),
           sort: { id: "date", desc: true },
         });
-        if (!opts.full) {
-          result.data = (result.data as Record<string, unknown>[]).map((row) =>
-            Object.fromEntries(BRIEF_FIELDS.map((f) => [f, row[f]])),
-          );
-        }
+        const shown = opts.full ? result : (pick(result, BRIEF_FIELDS) as typeof result);
         // A table shows the rows; JSON keeps meta.totalRowCount for paging.
-        output(cmd, globals(cmd).table ? result.data : result);
+        output(cmd, globals(cmd).table ? shown.data : shown);
       },
     );
 
@@ -433,23 +448,11 @@ export function registerActivities(program: Command): void {
         const warning = brokerWarning(ready.activity, ready.linked);
         if (warning) row.warning = warning;
       }
-      const commit = async () => {
-        const rows: Row[] = [];
-        for (const { row, ready } of planned) {
-          if (!ready || opts.dryRun) {
-            rows.push(row);
-            continue;
-          }
-          try {
-            await client.invoke("delete_activity", { activityId: row.activityId });
-            rows.push({ ...row, status: "deleted" });
-          } catch (error) {
-            if (error instanceof WfError && error.exitCode !== 1) throw error;
-            rows.push({ ...row, status: "failed", error: errorText(error) });
-          }
-        }
-        return rows;
-      };
+      const commit = () =>
+        commitRows(planned, opts.dryRun, async (_ready, row) => {
+          await client.invoke("delete_activity", { activityId: row.activityId });
+          return { ...row, status: "deleted" };
+        });
       const writes = !opts.dryRun && planned.some((p) => p.ready);
       const { result: rows, wait } = await withWait(
         { ...opts, wait: opts.wait && writes },
@@ -478,34 +481,30 @@ export function registerActivities(program: Command): void {
       async (rawIds: string[], opts: { dryRun?: boolean } & WaitOptions, cmd: Command) => {
         const ids = parseIds(rawIds);
         const client = open(cmd);
-        const planned = await planRows(client, ids, (a, linked) => {
-          const status = planStatus(change, a, linked);
-          return status === "VOID" || status === "POSTED" ? { status: status as Status } : status;
-        });
-        const commit = async () => {
-          const rows: Row[] = [];
-          for (const { row, ready } of planned) {
-            if (!ready) {
-              rows.push(row);
-              continue;
-            }
-            row.newStatus = ready.status;
-            if (opts.dryRun) {
-              rows.push(row);
-              continue;
-            }
-            try {
-              const updated = await client.invoke<RawActivity>("update_activity", {
-                activity: statusUpdate(ready.activity, ready.status),
-              });
-              rows.push({ ...row, status: "updated", activity: stored(updated) });
-            } catch (error) {
-              if (error instanceof WfError && error.exitCode !== 1) throw error;
-              rows.push({ ...row, status: "failed", error: errorText(error) });
-            }
-          }
-          return rows;
-        };
+        const next: Status = change === "void" ? "VOID" : "POSTED";
+        const planned = await planRows(
+          client,
+          ids,
+          (a, linked) => planStatus(change, a, linked) ?? { status: next },
+        );
+        for (const { row, ready } of planned) if (ready) row.newStatus = next;
+        const commit = () =>
+          commitRows(planned, opts.dryRun, async (ready, row) => {
+            const updated = await client.invoke<RawActivity>("update_activity", {
+              activity: statusUpdate(ready.activity, next),
+            });
+            // Core copies the status to the other leg of a linked transfer.
+            const linkedActivity = row.linkedActivity && {
+              ...row.linkedActivity,
+              status: updated.status,
+            };
+            return {
+              ...row,
+              status: "updated",
+              activity: stored(updated),
+              ...(linkedActivity ? { linkedActivity } : {}),
+            };
+          });
         const writes = !opts.dryRun && planned.some((p) => p.ready);
         const { result: rows, wait } = await withWait(
           { ...opts, wait: opts.wait && writes },

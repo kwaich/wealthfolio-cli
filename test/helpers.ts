@@ -10,6 +10,7 @@ export interface Recorded {
   path: string;
   headers: Record<string, string>;
   body: unknown;
+  signal?: AbortSignal;
 }
 
 export type Handler = (req: Recorded) => Response | Promise<Response>;
@@ -49,6 +50,7 @@ export function mockFetch(handler: Handler): Recorded[] {
       path: url.slice(BASE.length),
       headers,
       body,
+      signal: init.signal ?? undefined,
     };
     seen.push(req);
     return handler(req);
@@ -64,6 +66,7 @@ export function useTempConfig(): { dir: () => string } {
     vi.stubEnv("WF_CONFIG_DIR", dir);
     vi.stubEnv("WF_URL", BASE);
     vi.stubEnv("WF_TOKEN", "");
+    vi.stubEnv("WF_AGENT_TOKEN", "");
     vi.stubEnv("WF_PASSWORD", "");
   });
   afterEach(() => {

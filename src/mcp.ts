@@ -4,7 +4,7 @@
 // personal access token (`wf agent-token create`), not the login session.
 import { AuthError, ServerError } from "./errors";
 import { parseSse } from "./events";
-import { joinUrl, PROFILE_ID_HEADER } from "./transport";
+import { PROFILE_ID_HEADER } from "./transport";
 
 const MCP_PATH = "/mcp";
 const PROTOCOL_VERSION = "2025-06-18";
@@ -59,7 +59,7 @@ export class McpClient {
     try {
       return JSON.parse(text) as T;
     } catch {
-      return text as T;
+      throw new ServerError(`${name}: unexpected reply: ${text.slice(0, 200)}`);
     }
   }
 
@@ -74,7 +74,7 @@ export class McpClient {
   }
 
   private url(): string {
-    return joinUrl(this.options.baseUrl, MCP_PATH);
+    return this.options.baseUrl + MCP_PATH;
   }
 
   private headers(): Headers {
@@ -94,7 +94,16 @@ export class McpClient {
   private async request(method: string, params: Record<string, unknown>): Promise<unknown> {
     const id = this.nextId++;
     const res = await this.post({ jsonrpc: "2.0", id, method, params });
-    const reply = await readReply(res, id);
+    const reply = await readReply(res, id).catch((error: Error) => {
+      if (error instanceof ServerError) throw error;
+      throw new ServerError(
+        `Cannot read the MCP reply to ${method}: ${error.message}`,
+        res.status,
+        method === "tools/call"
+          ? "If this was a write, it may have happened. Check before you try again."
+          : undefined,
+      );
+    });
     if (reply.error) throw new ServerError(`MCP ${method}: ${reply.error.message}`);
     return reply.result;
   }

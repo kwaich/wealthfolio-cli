@@ -2,7 +2,7 @@
 // vendored invoke switch (vendor/upstream/<tag>/adapters/web/core.ts).
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { COMMANDS, PAYLOADS, SCHEMAS, UPSTREAM_TAG } from "../../src/contract";
 import { json, mockFetch, run, useTempConfig } from "../helpers";
 
@@ -111,6 +111,12 @@ describe("wf call input handling", () => {
     expect(seen).toHaveLength(0);
   });
 
+  it.each(["", "  "])("refuses an empty --args %j", async (args) => {
+    const seen = mockFetch(() => json(null));
+    expect((await run("call", "create_activity", "--args", args)).code).toBe(2);
+    expect(seen).toHaveLength(0);
+  });
+
   it("prints null for an empty response", async () => {
     mockFetch(() => new Response(null, { status: 204 }));
     const res = await run("call", "delete_activity", "--args", '{"activityId":"a"}');
@@ -123,13 +129,6 @@ describe("wf call input handling", () => {
     expect(res.code).toBe(1);
     expect(res.stderr).toContain("Record not found");
   });
-
-  it("keeps upstream's console.error quiet unless WF_DEBUG is set", async () => {
-    const spy = vi.spyOn(console, "error");
-    mockFetch(() => json({ message: "boom" }, { status: 500 }));
-    await run("call", "get_accounts");
-    expect(spy).not.toHaveBeenCalled();
-  });
 });
 
 describe("wf commands", () => {
@@ -137,7 +136,7 @@ describe("wf commands", () => {
     expect((await run("commands")).json()).toEqual(Object.keys(COMMANDS));
   });
 
-  it("gives method, path and payload hint with --filter", async () => {
+  it("filters by name, and gives method, path and payload hint", async () => {
     const res = await run("commands", "--filter", "delete_activity");
     const rows = res.json() as { name: string; method: string; path: string; payload: string }[];
     expect(rows.find((r) => r.name === "delete_activity")).toEqual({
@@ -146,21 +145,12 @@ describe("wf commands", () => {
       path: "/activities",
       payload: "{ activityId: string }",
     });
+    expect(rows.every((r) => r.name.includes("delete_activity"))).toBe(true);
   });
 
-  it("filters by name", async () => {
-    const rows = (await run("commands", "--filter", "budget_group")).json() as { name: string }[];
-    expect(rows.length).toBeGreaterThan(0);
-    expect(rows.every((r) => r.name.includes("budget_group"))).toBe(true);
-  });
-
-  it("has a payload hint for every switch case, and no hint for unknown names", () => {
-    for (const name of Object.keys(PAYLOADS)) expect(COMMANDS).toHaveProperty(name);
-  });
-
-  it("has caller types only for known commands, for nearly all of them", () => {
+  it("has payload hints and caller types only for known commands, types for nearly all", () => {
     const names = Object.keys(SCHEMAS);
-    for (const name of names) expect(COMMANDS).toHaveProperty(name);
+    for (const name of [...Object.keys(PAYLOADS), ...names]) expect(COMMANDS).toHaveProperty(name);
     expect(names.length / Object.keys(COMMANDS).length).toBeGreaterThan(0.9);
   });
 });

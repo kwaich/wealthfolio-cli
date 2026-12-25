@@ -30,11 +30,6 @@ interface Holding {
   sourceAccountIds?: string[];
 }
 
-/** Drops null and undefined values. */
-function compact(row: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(row).filter(([, v]) => v !== null && v !== undefined));
-}
-
 /**
  * One flat row per holding, money in the base currency. A full holding is
  * about 1 KB: ten local/base money pairs, lots, classifications and provider
@@ -42,7 +37,7 @@ function compact(row: Record<string, unknown>): Record<string, unknown> {
  */
 export function briefHolding(h: Holding): Record<string, unknown> {
   const foreign = h.localCurrency !== h.baseCurrency;
-  return compact({
+  const row = {
     id: h.id,
     accountId: h.accountId,
     holdingType: h.holdingType,
@@ -65,16 +60,29 @@ export function briefHolding(h: Holding): Record<string, unknown> {
     dayChangePct: h.dayChangePct,
     weight: h.weight,
     sourceAccountIds: h.sourceAccountIds?.length ? h.sourceAccountIds : undefined,
-  });
+  };
+  // Drops null and undefined values.
+  return Object.fromEntries(Object.entries(row).filter(([, v]) => v != null));
+}
+
+interface Issue {
+  diagnostics?: unknown;
+  navigateAction?: unknown;
+  params?: unknown;
+  affectedItems?: { id: string; name: string; symbol?: string; route?: string }[];
 }
 
 interface Health {
-  issues?: {
-    diagnostics?: unknown;
-    navigateAction?: unknown;
-    params?: unknown;
-    affectedItems?: { id: string; name: string; symbol?: string; route?: string }[];
-  }[];
+  issues?: Issue[];
+  dismissedIssues?: Issue[];
+}
+
+function slimIssue(issue: Issue): Issue {
+  const { affectedItems } = issue;
+  return {
+    ...omit(issue, "diagnostics", "navigateAction", "params", "code", "dataHash", "timestamp"),
+    ...(affectedItems && { affectedItems: affectedItems.map((item) => omit(item, "route")) }),
+  };
 }
 
 // diagnostics repeats each issue's details and affected items, entity by entity.
@@ -83,15 +91,8 @@ interface Health {
 function slimHealth(health: Health): Health {
   return {
     ...health,
-    issues: health.issues?.map((issue) => {
-      const { affectedItems } = issue;
-      return {
-        ...omit(issue, "diagnostics", "navigateAction", "params", "code", "dataHash", "timestamp"),
-        ...(affectedItems && {
-          affectedItems: affectedItems.map((item) => omit(item, "route")),
-        }),
-      };
-    }),
+    issues: health.issues?.map(slimIssue),
+    ...(health.dismissedIssues && { dismissedIssues: health.dismissedIssues.map(slimIssue) }),
   };
 }
 
@@ -101,10 +102,7 @@ export function registerReads(program: Command): void {
     .description("List accounts (get_accounts)")
     .option("--all", "include archived accounts")
     .action(async (opts: { all?: boolean }, cmd: Command) => {
-      output(
-        cmd,
-        await open(cmd).invoke("get_accounts", opts.all ? { includeArchived: true } : {}),
-      );
+      output(cmd, await open(cmd).invoke("get_accounts", { includeArchived: opts.all }));
     });
 
   program
@@ -123,7 +121,7 @@ export function registerReads(program: Command): void {
           : { type: "all" };
         const holdings = await open(cmd).invoke<Holding[]>("get_holdings", {
           filter,
-          ...(opts.includeClosed ? { includeClosed: true } : {}),
+          includeClosed: opts.includeClosed,
         });
         output(cmd, opts.full ? holdings : holdings.map(briefHolding));
       },

@@ -4,30 +4,24 @@
 import { hostname } from "node:os";
 import type { Command } from "commander";
 import { Client } from "../client";
-import { open, output, VERSION } from "../context";
+import { globals, open, output, VERSION } from "../context";
 import { AuthError, ServerError } from "../errors";
 import { McpClient } from "../mcp";
-import { clearAgentToken, loadAgentToken, saveAgentToken, type AgentToken } from "../store";
-import { intArg } from "./args";
+import { omit } from "../output";
+import {
+  clearAgentToken,
+  loadAgentToken,
+  loadConfig,
+  normalizeUrl,
+  saveAgentToken,
+  type AgentToken,
+} from "../store";
+import { intUpTo } from "./args";
 
 /** What `wf activity update` needs: read, preview (draft) and apply (write). */
 const AGENT_SCOPES = ["activities:read", "activities:draft", "activities:write"];
 
-interface CreatedToken {
-  token: string;
-  id: string;
-  name: string;
-  scopes: string[];
-  expiresAt?: string | null;
-}
-
-/** The stored token without its secret. */
-function describe(token: AgentToken): Omit<AgentToken, "token"> {
-  return Object.fromEntries(Object.entries(token).filter(([key]) => key !== "token")) as Omit<
-    AgentToken,
-    "token"
-  >;
-}
+type CreatedToken = Pick<AgentToken, "token" | "id" | "name" | "scopes" | "expiresAt">;
 
 /** The token for this server: WF_AGENT_TOKEN (never stored), else the stored one. */
 function agentToken(client: Client): { token: string; profileId?: string } {
@@ -58,9 +52,7 @@ export async function withMcp<T>(
 
 /** Revokes token `id` in the session's profile; false when it is not there. */
 async function revoke(client: Client, id: string): Promise<boolean> {
-  const tokens = await client.invoke<{ id: string; revokedAt?: string | null }[]>(
-    "list_agent_access_tokens",
-  );
+  const tokens = await client.invoke<{ id: string }[]>("list_agent_access_tokens");
   if (!tokens.some((t) => t.id === id)) return false;
   await client.invoke("delete_agent_access_token", { id });
   return true;
@@ -79,7 +71,12 @@ export function registerAgentToken(program: Command): void {
       `Create a token with the scopes ${AGENT_SCOPES.join(", ")} for the current profile ` +
         "and store it; replaces the stored one",
     )
-    .option("--expires-days <days>", "days until the token expires; 0 for never", intArg, 90)
+    .option(
+      "--expires-days <days>",
+      "days until the token expires; 0 for never",
+      intUpTo(36_500),
+      90,
+    )
     .action(async (opts: { expiresDays: number }, sub: Command) => {
       const client = open(sub);
       await client.ensureProfile();
@@ -114,7 +111,16 @@ export function registerAgentToken(program: Command): void {
       let replaced: string | undefined;
       let notRevoked: string | undefined;
       if (old && old.url === client.url && old.profileId === client.profileId) {
-        if (await revoke(client, old.id)) replaced = old.id;
+        try {
+          if (await revoke(client, old.id)) replaced = old.id;
+        } catch (error) {
+          notRevoked = old.id;
+          process.stderr.write(
+            `warning: the previous token ${old.id} was not revoked: ${(error as Error).message}. ` +
+              "Revoke it in the app under AI Agent Access.\n",
+          );
+          process.exitCode = 1;
+        }
       } else if (old) {
         // Only a session in the old token's profile and server can revoke it,
         // and its secret is gone from disk now; say so instead of dropping it silently.
@@ -125,7 +131,7 @@ export function registerAgentToken(program: Command): void {
         );
       }
       output(sub, {
-        ...describe(token),
+        ...omit(token, "token"),
         ...(replaced ? { replaced } : {}),
         ...(notRevoked ? { notRevoked } : {}),
         mcp,
@@ -137,7 +143,7 @@ export function registerAgentToken(program: Command): void {
     .description("Show the stored token (without its secret)")
     .action((_opts, sub: Command) => {
       const stored = loadAgentToken();
-      output(sub, stored ? describe(stored) : null);
+      output(sub, stored ? omit(stored, "token") : null);
     });
 
   cmd
@@ -150,7 +156,10 @@ export function registerAgentToken(program: Command): void {
         return;
       }
       // The token belongs to the server it was made on, whatever --url says now.
-      const client = Client.open({ url: stored.url });
+      // WF_TOKEN belongs to the configured server, so send it nowhere else.
+      const here = globals(sub).url || process.env.WF_URL || loadConfig().url;
+      const envToken = !!here && normalizeUrl(here) === stored.url;
+      const client = Client.open({ url: stored.url, envToken });
       await client.ensureProfile();
       // revoke() looks only in the session's profile; from another one the token
       // would look gone, and deleting the file would drop a live token's secret.

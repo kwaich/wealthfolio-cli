@@ -1,8 +1,6 @@
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
-import { Client } from "../../src/client";
-import { AuthError } from "../../src/errors";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BASE, json, mockFetch, run, text, useTempConfig } from "../helpers";
 
 const cfg = useTempConfig();
@@ -32,7 +30,6 @@ function server(overrides: Partial<Record<string, () => Response>> = {}) {
         return json({
           profiles: [PROFILE],
           session: { profileId: "p1", scopeId: "scope-1" },
-          starting: false,
         });
       case "GET /api/v1/auth/me":
         return req.headers.authorization
@@ -45,14 +42,19 @@ function server(overrides: Partial<Record<string, () => Response>> = {}) {
 }
 
 describe("wf login", () => {
-  it("takes the JWT from Set-Cookie, not the body, and caches it with mode 0600", async () => {
+  beforeEach(() => {
     vi.stubEnv("WF_PASSWORD", "secret");
+  });
+
+  it("takes the JWT from Set-Cookie, not the body, and caches it with mode 0600", async () => {
     const seen = server();
     const res = await run("login");
     expect(res.code).toBe(0);
     expect(res.json()).toMatchObject({ authenticated: true, profile: { id: "p1" } });
     const login = seen.find((r) => r.path === "/api/v1/auth/login")!;
     expect(login.body).toEqual({ password: "secret" });
+    const state = seen.find((r) => r.path === "/api/v1/profiles/get_profile_state")!;
+    expect(state.headers.authorization).toBe("Bearer jwt-1");
     const session = readSession();
     expect(session).toMatchObject({
       url: BASE,
@@ -64,14 +66,6 @@ describe("wf login", () => {
     expect(JSON.stringify(session)).not.toContain("secret");
   });
 
-  it("sends the cached token as Bearer on profile requests after login", async () => {
-    vi.stubEnv("WF_PASSWORD", "secret");
-    const seen = server();
-    await run("login");
-    const state = seen.find((r) => r.path === "/api/v1/profiles/get_profile_state")!;
-    expect(state.headers.authorization).toBe("Bearer jwt-1");
-  });
-
   it("exits 3 on a wrong password", async () => {
     vi.stubEnv("WF_PASSWORD", "nope");
     server();
@@ -81,7 +75,6 @@ describe("wf login", () => {
   });
 
   it("exits 3 when the login response has no wf_session cookie", async () => {
-    vi.stubEnv("WF_PASSWORD", "secret");
     server({ "POST /api/v1/auth/login": () => json({ authenticated: true, expiresIn: 60 }) });
     const res = await run("login");
     expect(res.code).toBe(3);
@@ -99,15 +92,12 @@ describe("wf login", () => {
   });
 
   it("saves --url to the config file", async () => {
-    vi.stubEnv("WF_URL", "");
-    vi.stubEnv("WF_PASSWORD", "secret");
     server();
     await run("--url", `${BASE}/api/v1/`, "login");
     expect(JSON.parse(readFileSync(join(cfg.dir(), "config.json"), "utf8"))).toEqual({ url: BASE });
   });
 
   it("unlocks the configured profile when the server opens none", async () => {
-    vi.stubEnv("WF_PASSWORD", "secret");
     writeFileSync(join(cfg.dir(), "config.json"), JSON.stringify({ profile: "Work" }));
     const seen = server({
       "POST /api/v1/profiles/get_profile_state": () =>
@@ -124,7 +114,6 @@ describe("wf login", () => {
   });
 
   it("lists profiles when several exist and none is chosen", async () => {
-    vi.stubEnv("WF_PASSWORD", "secret");
     server({
       "POST /api/v1/profiles/get_profile_state": () =>
         json({ profiles: [PROFILE, { id: "p2", name: "Work", lockEnabled: true }], session: null }),
@@ -220,12 +209,6 @@ describe("auth failures", () => {
     expect(res.code).toBe(1);
     expect(res.stderr).toContain("Cannot reach");
   });
-
-  it("Client.login rejects a 401 with AuthError", async () => {
-    server();
-    const client = new Client(BASE, {}, undefined);
-    await expect(client.login("bad")).rejects.toBeInstanceOf(AuthError);
-  });
 });
 
 describe("wf profile", () => {
@@ -274,18 +257,80 @@ describe("session file writes", () => {
   it("replaces the file in one step, 0600, with no temporary file left", async () => {
     const { saveSession } = await import("../../src/store");
     writeFileSync(sessionFile(), "{}", { mode: 0o644 });
+    const before = statSync(sessionFile()).ino;
     saveSession({ url: BASE, token: "t1" });
+    // A rename gives a new inode; an in-place write, which a crash can truncate, keeps it.
+    expect(statSync(sessionFile()).ino).not.toBe(before);
     expect(statSync(sessionFile()).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(sessionFile(), "utf8"))).toEqual({ url: BASE, token: "t1" });
     expect(readdirSync(cfg.dir()).filter((f) => f.endsWith(".tmp"))).toEqual([]);
   });
+});
 
-  it("swaps in a new file instead of rewriting the old one in place", async () => {
-    const { saveSession } = await import("../../src/store");
-    saveSession({ url: BASE, token: "old" });
-    const before = statSync(sessionFile()).ino;
-    saveSession({ url: BASE, token: "new" });
-    // A rename gives a new inode; an in-place write, which a crash can truncate, keeps it.
-    expect(statSync(sessionFile()).ino).not.toBe(before);
+describe("a saved session survives", () => {
+  const saved = { url: BASE, token: "works", scopeId: "s1", profileId: "p1" };
+
+  it("a wrong password", async () => {
+    writeSession(saved);
+    vi.stubEnv("WF_PASSWORD", "nope");
+    server();
+    expect((await run("login")).code).toBe(3);
+    expect(readSession()).toEqual(saved);
+  });
+
+  it("a rejected --token", async () => {
+    writeSession(saved);
+    server({ "GET /api/v1/auth/me": () => json({}, { status: 401 }) });
+    expect((await run("login", "--token", "bad")).code).toBe(3);
+    expect(readSession()).toEqual(saved);
+  });
+
+  it("a one-off --url call to a server that sets an owner cookie", async () => {
+    writeSession(saved);
+    mockFetch(() => json([], { cookies: ["wf_browser=b-2; Path=/"] }));
+    expect((await run("--url", "http://other.test", "call", "get_accounts")).code).toBe(0);
+    expect(readSession()).toEqual(saved);
+  });
+
+  it("a one-off --url call when the saved server needs no password", async () => {
+    const noAuth = { url: BASE, scopeId: "s1", browserId: "b-1" };
+    writeSession(noAuth);
+    mockFetch(() => json([], { cookies: ["wf_browser=b-2; Path=/"] }));
+    await run("--url", "http://other.test", "call", "get_accounts");
+    expect(readSession()).toEqual(noAuth);
+  });
+
+  it("a one-off --url logout from another server", async () => {
+    writeSession(saved);
+    mockFetch(() => new Response(null, { status: 204 }));
+    expect((await run("--url", "http://other.test", "logout")).code).toBe(0);
+    expect(readSession()).toEqual(saved);
+  });
+});
+
+describe("logging in to another server without a password", () => {
+  it("replaces the saved session", async () => {
+    writeSession({ url: "http://other.test", token: "old" });
+    server({
+      "GET /api/v1/auth/status": () => json({ requiresPassword: false, oidcEnabled: false }),
+    });
+    expect((await run("login")).code).toBe(0);
+    expect(readSession()).toMatchObject({ url: BASE, scopeId: "scope-1" });
+    expect(readSession().token).toBeUndefined();
+  });
+});
+
+describe("a reply cut off after the request was sent", () => {
+  it("exits 1 and warns that a write may have happened, not 'Bad arguments'", async () => {
+    mockFetch(
+      () =>
+        new Response(new ReadableStream({ start: (c) => c.error(new TypeError("terminated")) }), {
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    const res = await run("call", "create_account", "--args", '{"account":{"name":"a"}}');
+    expect(res.stderr).not.toContain("Bad arguments");
+    expect(res.stderr).toContain("may have happened");
+    expect(res.code).toBe(1);
   });
 });

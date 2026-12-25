@@ -4,6 +4,7 @@ import { InvalidArgumentError } from "commander";
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 const DECIMAL = /^-?\d+(\.\d+)?$/;
+const DAY_MS = 86_400_000;
 
 /** Local calendar date as YYYY-MM-DD. */
 export function today(now = new Date()): string {
@@ -42,6 +43,13 @@ export function intArg(value: string): number {
   if (!Number.isInteger(n) || n < 0) throw new InvalidArgumentError("Use a whole number.");
   return n;
 }
+
+/** A whole number no larger than `max`. */
+export const intUpTo = (max: number) => (value: string) => {
+  const n = intArg(value);
+  if (n > max) throw new InvalidArgumentError(`Use at most ${max}.`);
+  return n;
+};
 
 export const collect = (value: string, previous: string[] = []) => [...previous, value];
 
@@ -83,17 +91,26 @@ function offsetMs(instant: Date, timezone: string): number {
   }).formatToParts(instant);
   const part = (type: Intl.DateTimeFormatPartTypes) =>
     Number(parts.find((p) => p.type === type)?.value);
-  const hour = part("hour") === 24 ? 0 : part("hour");
   const wall = Date.UTC(
     part("year"),
     part("month") - 1,
     part("day"),
-    hour,
+    part("hour"),
     part("minute"),
     part("second"),
     instant.getUTCMilliseconds(),
   );
   return wall - instant.getTime();
+}
+
+/** Midnight at the start of `wall` (a UTC date) in `tz`. A skipped midnight gives the later time. */
+function startOfDay(wall: number, tz: string): number {
+  const at = (probe: number) => wall - offsetMs(new Date(probe), tz);
+  const exists = (instant: number) => instant + offsetMs(new Date(instant), tz) === wall;
+  const before = at(wall - DAY_MS);
+  if (exists(before)) return before;
+  const after = at(wall + DAY_MS);
+  return exists(after) ? after : before;
 }
 
 /**
@@ -104,13 +121,9 @@ function offsetMs(instant: Date, timezone: string): number {
 export function dayBoundary(date: string, boundary: "start" | "end", timezone?: string | null) {
   const tz = resolveTimezone(timezone);
   const [y, m, d] = date.split("-").map(Number) as [number, number, number];
-  const wall =
-    boundary === "start" ? Date.UTC(y, m - 1, d) : Date.UTC(y, m - 1, d, 23, 59, 59, 999);
-  let instant = new Date(wall);
-  for (let i = 0; i < 3; i += 1) {
-    const next = new Date(wall - offsetMs(instant, tz));
-    if (next.getTime() === instant.getTime()) break;
-    instant = next;
-  }
-  return instant.toISOString();
+  const instant =
+    boundary === "start"
+      ? startOfDay(Date.UTC(y, m - 1, d), tz)
+      : startOfDay(Date.UTC(y, m - 1, d + 1), tz) - 1;
+  return new Date(instant).toISOString();
 }

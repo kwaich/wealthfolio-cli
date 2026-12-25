@@ -1,6 +1,7 @@
 import { COMMANDS, invoke as upstreamInvoke } from "./contract";
 import { AuthError, ServerError, UsageError, WfError } from "./errors";
-import { PROFILE_HINT } from "./shims/session";
+import { notifyUnauthorized } from "./shims/auth-token";
+import { rejectErrors } from "./shims/session";
 import {
   clearSession,
   loadConfig,
@@ -24,13 +25,11 @@ interface ProfileSummary {
   id: string;
   name: string;
   lockEnabled: boolean;
-  [key: string]: unknown;
 }
 
 interface ProfileState {
   profiles: ProfileSummary[];
   session: { profileId: string; scopeId: string } | null;
-  [key: string]: unknown;
 }
 
 interface AuthStatus {
@@ -41,13 +40,14 @@ interface AuthStatus {
 interface OpenOptions {
   /** --url flag; wins over WF_URL and the config file. */
   url?: string;
-  env?: NodeJS.ProcessEnv;
   /** Config to use instead of the config file, for example one not saved yet. */
   config?: Config;
+  /** False when WF_TOKEN is not meant for this server. */
+  envToken?: boolean;
 }
 
-function resolveUrl(flag: string | undefined, env: NodeJS.ProcessEnv, config: Config) {
-  const raw = flag || env.WF_URL || config.url;
+function resolveUrl(flag: string | undefined, config: Config) {
+  const raw = flag || process.env.WF_URL || config.url;
   if (!raw) {
     throw new UsageError(
       "No server URL configured.",
@@ -61,6 +61,8 @@ function resolveUrl(flag: string | undefined, env: NodeJS.ProcessEnv, config: Co
 export class Client {
   readonly state: TransportState;
   private readonly persist: boolean;
+  /** False while the session file holds a login to another server. */
+  private owns: boolean;
 
   constructor(
     readonly url: string,
@@ -78,22 +80,24 @@ export class Client {
     this.profileId = cached?.profileId;
     // A token from WF_TOKEN stays in the environment, never on disk.
     this.persist = envToken === undefined;
+    // A one-off --url or WF_URL must not replace that login.
+    this.owns = !session || session.url === url || config.url === url;
     setTransport({ state: this.state, onChange: () => this.save() });
   }
 
   profileId?: string;
 
-  static open({ url, env = process.env, config = loadConfig() }: OpenOptions = {}): Client {
+  static open({ url, config = loadConfig(), envToken = true }: OpenOptions = {}): Client {
     return new Client(
-      resolveUrl(url, env, config),
+      resolveUrl(url, config),
       config,
       loadSession(),
-      env.WF_TOKEN || undefined,
+      (envToken && process.env.WF_TOKEN) || undefined,
     );
   }
 
   save(): void {
-    if (!this.persist) return;
+    if (!this.persist || !this.owns) return;
     saveSession({
       url: this.url,
       token: this.state.token,
@@ -104,10 +108,21 @@ export class Client {
   }
 
   clear(): void {
+    this.reset();
+    if (this.persist && this.owns) clearSession();
+  }
+
+  /** Login to a server without a password: replaces any saved session. */
+  loginWithoutPassword(): void {
+    this.owns = true;
+    this.clear();
+  }
+
+  /** Forgets the session in memory only, so a failed login keeps the saved one. */
+  private reset(): void {
     this.state.token = undefined;
     this.state.scopeId = undefined;
     this.profileId = undefined;
-    if (this.persist) clearSession();
   }
 
   /** Runs one command from the vendored COMMANDS map through upstream invoke. */
@@ -115,15 +130,10 @@ export class Client {
     if (!Object.hasOwn(COMMANDS, command)) {
       throw new UsageError(`Unknown command: ${command}`, "Run `wf commands` to list commands.");
     }
-    // Upstream logs every failure with console.error; the CLI reports it once.
-    const consoleError = console.error;
-    if (!process.env.WF_DEBUG) console.error = () => {};
     try {
       return await upstreamInvoke<T>(command, payload);
     } catch (error) {
       throw toWfError(error, command);
-    } finally {
-      console.error = consoleError;
     }
   }
 
@@ -140,7 +150,7 @@ export class Client {
   }
 
   async login(password: string): Promise<void> {
-    this.clear();
+    this.reset();
     const res = await send(`${API}/auth/login`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -159,16 +169,18 @@ export class Client {
         "A proxy may strip Set-Cookie. Use `wf login --token <jwt>` instead.",
       );
     }
+    this.owns = true;
     this.save();
   }
 
   async loginWithToken(token: string): Promise<void> {
-    this.clear();
+    this.reset();
     this.state.token = token;
     if (!(await this.isAuthenticated())) {
       this.state.token = undefined;
       throw new AuthError("The server rejected the token.");
     }
+    this.owns = true;
     this.save();
   }
 
@@ -191,11 +203,6 @@ export class Client {
       },
       { scoped: true },
     );
-    if (res.status === 423) {
-      const text = (await res.text()).trim();
-      if (text.startsWith("PROFILE_")) throw new AuthError(text, PROFILE_HINT);
-      throw new ServerError(text || "Profile request failed", 423);
-    }
     return this.json<T>(res);
   }
 
@@ -247,31 +254,12 @@ export class Client {
   }
 
   private async json<T = unknown>(res: Response): Promise<T> {
+    await rejectErrors(res);
+    if (res.status === 401) notifyUnauthorized();
+    if (res.headers.get("content-type")?.includes("text/html")) notifyUnauthorized("signIn");
     const text = await res.text();
-    if (!res.ok) {
-      if (res.status === 401)
-        throw new AuthError("Not logged in, or the session expired.", "Run `wf login`.");
-      throw new ServerError(errorMessage(text) || res.statusText, res.status);
-    }
-    if (res.headers.get("content-type")?.includes("text/html")) {
-      throw new AuthError(
-        "The server returned an HTML page instead of JSON.",
-        "Check the server URL. A proxy sign-in page may be in front of it.",
-      );
-    }
     return (text ? JSON.parse(text) : undefined) as T;
   }
-}
-
-function errorMessage(text: string): string {
-  try {
-    const body = JSON.parse(text) as { message?: unknown; error?: unknown };
-    if (typeof body.message === "string") return body.message;
-    if (typeof body.error === "string") return body.error;
-  } catch {
-    // plain-text error body
-  }
-  return text.trim();
 }
 
 function toWfError(error: unknown, command: string): WfError {
@@ -294,9 +282,7 @@ function toWfError(error: unknown, command: string): WfError {
       `Check the payload with \`wf schema ${command}\`.`,
     );
   }
-  if (error instanceof Error) {
-    if (error.name === "TimeoutError") return new ServerError(`${command} timed out.`);
-    return new ServerError(error.message);
-  }
-  return new ServerError(String(error));
+  if (!(error instanceof Error)) return new ServerError(String(error));
+  if (error.name === "TimeoutError") return new ServerError(`${command} timed out.`);
+  return new ServerError(error.message);
 }

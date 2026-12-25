@@ -148,6 +148,10 @@ describe("wf commands", () => {
     expect(rows.every((r) => r.name.includes("delete_activity"))).toBe(true);
   });
 
+  it("names byte arrays instead of expanding their methods", () => {
+    expect(JSON.stringify(SCHEMAS)).not.toContain("BYTES_PER_ELEMENT");
+  });
+
   it("has payload hints and caller types only for known commands, types for nearly all", () => {
     const names = Object.keys(SCHEMAS);
     for (const name of [...Object.keys(PAYLOADS), ...names]) expect(COMMANDS).toHaveProperty(name);

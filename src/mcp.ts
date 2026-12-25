@@ -8,6 +8,9 @@ import { PROFILE_ID_HEADER } from "./transport";
 
 const MCP_PATH = "/mcp";
 const PROTOCOL_VERSION = "2025-06-18";
+/** The web app's limit for its heavy requests; a reply stream can otherwise stay open forever. */
+const TIMEOUT_MS = 300_000;
+const WRITE_HINT = "If this was a write, it may have happened. Check before you try again.";
 
 const MCP_OFF_HINT =
   "Start the server with WF_MCP_ENABLED=true (AI Agent Access), then run `wf agent-token create`.";
@@ -67,7 +70,11 @@ export class McpClient {
   async close(): Promise<void> {
     if (!this.sessionId) return;
     try {
-      await fetch(this.url(), { method: "DELETE", headers: this.headers() });
+      await fetch(this.url(), {
+        method: "DELETE",
+        headers: this.headers(),
+        signal: AbortSignal.timeout(10_000),
+      });
     } catch {
       // ignore
     }
@@ -99,9 +106,7 @@ export class McpClient {
       throw new ServerError(
         `Cannot read the MCP reply to ${method}: ${error.message}`,
         res.status,
-        method === "tools/call"
-          ? "If this was a write, it may have happened. Check before you try again."
-          : undefined,
+        method === "tools/call" ? WRITE_HINT : undefined,
       );
     });
     if (reply.error) throw new ServerError(`MCP ${method}: ${reply.error.message}`);
@@ -115,8 +120,16 @@ export class McpClient {
         method: "POST",
         headers: this.headers(),
         body: JSON.stringify(message),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
       });
     } catch (error) {
+      if (error instanceof Error && error.name === "TimeoutError") {
+        throw new ServerError(
+          `MCP ${String(message.method)} timed out.`,
+          undefined,
+          message.method === "tools/call" ? WRITE_HINT : undefined,
+        );
+      }
       const cause =
         error instanceof Error && error.cause instanceof Error ? error.cause.message : "";
       throw new ServerError(`Cannot reach ${this.url()}${cause ? `: ${cause}` : ""}`);

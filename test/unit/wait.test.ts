@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseSse } from "../../src/events";
 import { json, mockFetch, run, text, useTempConfig, type Recorded } from "../helpers";
 
@@ -240,5 +240,29 @@ describe("--wait auth failures", () => {
         ),
     );
     expect((await run(...createArgs, "--wait")).code).toBe(3);
+  });
+});
+
+describe("opening the event stream", () => {
+  it("gives up after --wait-timeout (at least 10 s) without writing", async () => {
+    const seen = mockFetch(
+      (req) =>
+        new Promise<Response>((_resolve, reject) => {
+          req.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+        }),
+    );
+    vi.useFakeTimers();
+    try {
+      const pending = run(...createArgs, "--wait", "--wait-timeout", "1");
+      await vi.advanceTimersByTimeAsync(10_000);
+      const res = await pending;
+      expect(res.code).toBe(1);
+      expect(res.stderr).toContain("Request timed out");
+      expect(seen).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

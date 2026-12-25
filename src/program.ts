@@ -6,7 +6,7 @@ import { registerAgentToken } from "./commands/agent-token";
 import { registerCurated } from "./commands/curated";
 import { registerReads } from "./commands/reads";
 import { COMMANDS, UPSTREAM_TAG } from "./contract";
-import { UsageError } from "./errors";
+import { AuthError, UsageError } from "./errors";
 import { getSecret, readFileArg, readStdin } from "./prompt";
 import { loadConfig, normalizeUrl, saveConfig, type Config } from "./store";
 import { commandInfo, payloadHint } from "./payloads";
@@ -42,6 +42,10 @@ async function readArgs(opts: {
     throw new UsageError(`${source} must be a JSON object, for example '{"accountId":"..."}'.`);
   }
   return value as Record<string, unknown>;
+}
+
+function warnEnvToken(effect: string): void {
+  if (process.env.WF_TOKEN) process.stderr.write(`warning: WF_TOKEN is set, so ${effect}\n`);
 }
 
 const stripV = (v: string) => v.replace(/^v/, "");
@@ -107,6 +111,15 @@ export function buildProgram(): Command {
         // Saved only now, so a mistyped --url does not replace a working one.
         if (next.url !== config.url || next.profile !== config.profile) saveConfig(next);
         const state = await client.ensureProfile();
+        const known = state.profiles.some((p) => p.id === opts.profile || p.name === opts.profile);
+        if (opts.profile && !known) {
+          saveConfig({ ...next, profile: config.profile });
+          throw new UsageError(
+            `Logged in, but there is no profile ${opts.profile}.`,
+            `Profiles: ${state.profiles.map((p) => `${p.name} (${p.id})`).join(", ")}`,
+          );
+        }
+        warnEnvToken("later commands use it instead of this login.");
         const used = state.profiles.find((p) => p.id === client.profileId);
         output(cmd, {
           url: client.url,
@@ -125,6 +138,7 @@ export function buildProgram(): Command {
     .action(async (_opts, cmd: Command) => {
       const client = open(cmd);
       await client.logout();
+      warnEnvToken("later commands still use it.");
       output(cmd, { url: client.url, authenticated: false });
     });
 
@@ -143,6 +157,8 @@ export function buildProgram(): Command {
       try {
         auth = await client.authStatus();
       } catch (error) {
+        // A proxy sign-in page answers: the server is not unreachable.
+        if (error instanceof AuthError) throw error;
         output(cmd, { ...result, reachable: false, error: (error as Error).message });
         process.exitCode = 1;
         return;
@@ -297,6 +313,7 @@ export function buildProgram(): Command {
             })
           : undefined;
         await client.unlockProfile(target.id, password);
+        warnEnvToken("the unlocked profile is not saved for later commands.");
         if (opts.save) saveConfig({ ...loadConfig(), profile: target.id });
         output(cmd, { id: target.id, name: target.name, current: true });
       },

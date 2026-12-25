@@ -95,17 +95,24 @@ interface Watch {
  * Opens the event stream. Call it before the write, so the job's events
  * cannot be missed, then call done() after the write.
  */
-export async function watchPortfolio(): Promise<Watch> {
+export async function watchPortfolio(openTimeoutMs: number): Promise<Watch> {
   const controller = new AbortController();
-  const res = await send(
-    EVENTS_PATH,
-    {
-      headers: { accept: "text/event-stream" },
-      signal: controller.signal,
-    },
-    { scoped: true },
-  );
-  await rejectErrors(res);
+  // At least 10 s, so that a very short --wait-timeout still opens the stream.
+  const opening = setTimeout(() => controller.abort(), Math.max(openTimeoutMs, 10_000));
+  let res: Response;
+  try {
+    res = await send(
+      EVENTS_PATH,
+      {
+        headers: { accept: "text/event-stream" },
+        signal: controller.signal,
+      },
+      { scoped: true },
+    );
+    await rejectErrors(res);
+  } finally {
+    clearTimeout(opening);
+  }
   if (res.status === 401) {
     controller.abort();
     notifyUnauthorized();

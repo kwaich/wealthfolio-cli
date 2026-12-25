@@ -1,12 +1,4 @@
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { UsageError } from "./errors";
@@ -38,9 +30,15 @@ const sessionPath = () => join(configDir(), "session.json");
 const agentTokenPath = () => join(configDir(), "agent-token.json");
 
 function readJson<T>(path: string): T | undefined {
-  if (!existsSync(path)) return undefined;
+  let text: string;
   try {
-    return JSON.parse(readFileSync(path, "utf8")) as T;
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new UsageError(`Cannot read ${path}: ${(error as Error).message}`);
+  }
+  try {
+    return JSON.parse(text) as T;
   } catch {
     throw new UsageError(`Cannot parse ${path}. Fix or delete the file.`);
   }
@@ -119,12 +117,18 @@ export function normalizeUrl(raw: string): string {
     url = new URL(raw);
   } catch {
     throw new UsageError(
-      `Invalid server URL: ${raw}`,
+      `Invalid server URL${raw.includes("@") ? "" : `: ${raw}`}`,
       "Use a full URL, for example http://localhost:8088",
     );
   }
+  if (url.username || url.password) {
+    // The raw URL is left out, so the password is not echoed.
+    throw new UsageError("Server URL must not contain a user name or password.");
+  }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new UsageError(`Server URL must use http or https: ${raw}`);
+    // Without a scheme, "user:password@host" parses as the protocol "user:".
+    const shown = raw.includes("@") ? "" : `: ${raw}`;
+    throw new UsageError(`Server URL must use http or https${shown}`);
   }
   // Accept a pasted .../api/v1 and keep any reverse-proxy path prefix.
   const path = url.pathname.replace(/\/+$/, "").replace(/\/api\/v1$/, "");

@@ -14,6 +14,10 @@ export async function readFileArg(file: string): Promise<string> {
   }
 }
 
+// Arrow, Home, Delete and function keys arrive as escape sequences.
+const ESC = String.fromCharCode(27);
+const ESCAPE_KEYS = new RegExp(`${ESC}(\\[[0-9;]*[A-Za-z~]|O.)?`, "g");
+
 /** Reads a secret from the terminal without echo. Refuses when stdin is not a TTY. */
 async function promptSecret(label: string): Promise<string> {
   const { stdin, stderr } = process;
@@ -35,13 +39,14 @@ async function promptSecret(label: string): Promise<string> {
       stdin.off("data", onData);
       stderr.write("\n");
       if (error) reject(error);
+      else if (!value) reject(new UsageError("No password entered."));
       else resolve(value);
     };
     const onData = (data: string) => {
-      for (const ch of data) {
+      for (const ch of data.replace(ESCAPE_KEYS, "")) {
         if (ch === "\r" || ch === "\n" || ch === "\u0004") return done();
         if (ch === "\u0003") return done(new UsageError("Cancelled."));
-        if (ch === "\u007f" || ch === "\b") value = value.slice(0, -1);
+        if (ch === "\u007f" || ch === "\b") value = [...value].slice(0, -1).join("");
         else value += ch;
       }
     };
@@ -49,19 +54,18 @@ async function promptSecret(label: string): Promise<string> {
   });
 }
 
-/** Secret from an env var, from stdin (--password-stdin), or from a prompt. */
+/** Secret from stdin (--password-stdin), else from an env var, else from a prompt. */
 export async function getSecret(opts: {
   envVar: string;
   fromStdin?: boolean;
   label: string;
 }): Promise<string> {
-  const fromEnv = process.env[opts.envVar];
-  if (fromEnv) return fromEnv;
-  // Typed at a terminal, the password goes to the prompt, which does not echo.
-  if (opts.fromStdin && !process.stdin.isTTY) {
+  if (opts.fromStdin) {
+    // Typed at a terminal, the password goes to the prompt, which does not echo.
+    if (process.stdin.isTTY) return promptSecret(opts.label);
     const text = (await readStdin()).replace(/\r?\n$/, "");
     if (!text) throw new UsageError("--password-stdin got an empty value.");
     return text;
   }
-  return promptSecret(opts.label);
+  return process.env[opts.envVar] || promptSecret(opts.label);
 }

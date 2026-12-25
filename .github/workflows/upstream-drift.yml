@@ -2,9 +2,9 @@ name: Upstream drift
 
 # Weekly: if upstream Wealthfolio has a newer release than UPSTREAM_TAG,
 # re-vendor the web adapter contract, run every check against the new server
-# image, and open a PR with the core.ts and timeout policy diffs. If neither
-# changed and every check passed, it also starts CI and sets the PR to
-# auto-merge.
+# image, and open a PR with the diffs of the vendored adapter files and the
+# timeout policy. If none of them changed and every check passed, it also starts
+# CI and sets the PR to auto-merge.
 on:
   schedule:
     - cron: "17 6 * * 1"
@@ -28,8 +28,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Find the latest upstream release
         id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          latest="${{ inputs.tag }}"
+          latest="$INPUT_TAG"
           if [ -z "$latest" ]; then
             latest="$(gh release view --repo wealthfolio/wealthfolio --json tagName --jq .tagName || true)"
           fi
@@ -39,10 +41,15 @@ jobs:
           fi
           current="$(tr -d '[:space:]' < UPSTREAM_TAG)"
           echo "latest=$latest current=$current"
-          echo "latest=$latest" >> "$GITHUB_OUTPUT"
-          echo "current=$current" >> "$GITHUB_OUTPUT"
+          # Tag names come from upstream and end up in paths and branch names.
+          for tag in "$latest" "$current"; do
+            if ! [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::not a release tag: $(printf '%q' "$tag")"
+              exit 1
+            fi
+          done
           branch="upstream/$latest"
-          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "LATEST=$latest" "CURRENT=$current" "BRANCH=$branch" >> "$GITHUB_ENV"
           if [ "$latest" = "$current" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
           elif git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
@@ -65,20 +72,17 @@ jobs:
       - name: Re-vendor
         if: steps.tag.outputs.skip == 'false'
         run: |
-          old="vendor/upstream/${{ steps.tag.outputs.current }}/adapters/web/core.ts"
-          cp "$old" "$RUNNER_TEMP/core.old.ts"
-          cp "vendor/upstream/${{ steps.tag.outputs.current }}/adapters/invoke-timeout.ts" "$RUNNER_TEMP/invoke-timeout.old.ts"
-          cp config/timeouts.json "$RUNNER_TEMP/timeouts.old.json" 2>/dev/null || : > "$RUNNER_TEMP/timeouts.old.json"
-          scripts/vendor.sh "${{ steps.tag.outputs.latest }}"
-          new="vendor/upstream/${{ steps.tag.outputs.latest }}/adapters/web/core.ts"
-          diff -u --label "core.ts ${{ steps.tag.outputs.current }}" --label "core.ts ${{ steps.tag.outputs.latest }}" \
-            "$RUNNER_TEMP/core.old.ts" "$new" > "$RUNNER_TEMP/core.diff" || true
-          {
-            diff -u --label "invoke-timeout.ts ${{ steps.tag.outputs.current }}" --label "invoke-timeout.ts ${{ steps.tag.outputs.latest }}" \
-              "$RUNNER_TEMP/invoke-timeout.old.ts" "vendor/upstream/${{ steps.tag.outputs.latest }}/adapters/invoke-timeout.ts"
-            diff -u --label "config/timeouts.json ${{ steps.tag.outputs.current }}" --label "config/timeouts.json ${{ steps.tag.outputs.latest }}" \
-              "$RUNNER_TEMP/timeouts.old.json" config/timeouts.json
-          } > "$RUNNER_TEMP/timeouts.diff" || true
+          cp -R "vendor/upstream/$CURRENT/adapters" "$RUNNER_TEMP/old"
+          cp config/timeouts.json "$RUNNER_TEMP/old/"
+          scripts/vendor.sh "$LATEST"
+          # core.ts goes last, so truncating the PR body never hides the small files.
+          for file in web/export-options.ts invoke-timeout.ts timeouts.json web/core.ts; do
+            new="vendor/upstream/$LATEST/adapters/$file"
+            if [ "$file" = timeouts.json ]; then new=config/timeouts.json; fi
+            label="${new##*/adapters/}"
+            # diff exits 1 on differences. Anything higher must fail the job, not look unchanged.
+            diff -u --label "$label $CURRENT" --label "$label $LATEST" "$RUNNER_TEMP/old/$file" "$new" || [ $? = 1 ]
+          done > "$RUNNER_TEMP/contract.diff"
 
       - name: Checks
         id: checks
@@ -110,44 +114,41 @@ jobs:
       - name: Open PR
         if: steps.tag.outputs.skip == 'false'
         run: |
-          latest="${{ steps.tag.outputs.latest }}"
-          current="${{ steps.tag.outputs.current }}"
-          branch="${{ steps.tag.outputs.branch }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$branch"
-          git add -A vendor config src/contract.ts UPSTREAM_TAG
-          git commit -m "chore: vendor upstream $latest"
-          git push origin "$branch"
           {
-            echo "Upstream released [$latest](https://github.com/wealthfolio/wealthfolio/releases/tag/$latest). This PR re-vendors the web adapter contract (was $current)."
+            echo "Upstream released [$LATEST](https://github.com/wealthfolio/wealthfolio/releases/tag/$LATEST). This PR re-vendors the web adapter contract (was $CURRENT)."
             echo
-            echo "## Checks (run in the drift workflow against \`wealthfolio/wealthfolio:${latest#v}\`)"
+            echo "## Checks (run in the drift workflow against \`wealthfolio/wealthfolio:${LATEST#v}\`)"
             echo
             cat "$RUNNER_TEMP/checks.md"
             echo
             echo "PRs opened with the workflow token do not trigger CI. Push a commit or re-run CI from the Actions tab before merging."
             echo
-            echo "## core.ts diff"
+            echo "## Vendored contract diff (adapters, config/timeouts.json)"
             echo
             echo '```diff'
-            head -c 50000 "$RUNNER_TEMP/core.diff"
-            [ "$(wc -c < "$RUNNER_TEMP/core.diff")" -gt 50000 ] && echo "... (truncated; see the Files tab)"
-            echo '```'
-            echo
-            echo "## Timeout policy diff (invoke-timeout.ts, config/timeouts.json)"
-            echo
-            echo '```diff'
-            head -c 20000 "$RUNNER_TEMP/timeouts.diff"
-            [ "$(wc -c < "$RUNNER_TEMP/timeouts.diff")" -gt 20000 ] && echo "... (truncated; see the Files tab)"
+            # GitHub rejects bodies over 65536 characters.
+            head -c 60000 "$RUNNER_TEMP/contract.diff"
+            if [ "$(wc -c < "$RUNNER_TEMP/contract.diff")" -gt 60000 ]; then
+              printf '\n... (truncated; see the Files tab)\n'
+            fi
             echo '```'
             echo
             echo "Review new or changed cases in the invoke switch against the curated commands in src/commands/curated.ts."
           } > "$RUNNER_TEMP/body.md"
-          pr="$(gh pr create --title "Vendor upstream $latest" --body-file "$RUNNER_TEMP/body.md" --head "$branch")"
-          # Unchanged core.ts and timeout policy, and green checks: the contract is the same, so merge once CI passes.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add -A vendor config src/contract.ts UPSTREAM_TAG
+          git commit -m "chore: vendor upstream $LATEST"
+          git push origin "$BRANCH"
+          if ! pr="$(gh pr create --title "Vendor upstream $LATEST" --body-file "$RUNNER_TEMP/body.md" --head "$BRANCH")"; then
+            # A branch without a PR would make every later run skip this tag.
+            git push origin --delete "$BRANCH"
+            exit 1
+          fi
+          # Unchanged adapters and timeout policy, and green checks: the contract is the same, so merge once CI passes.
           # CI is dispatched because PRs opened with the workflow token do not start it.
-          if [ "${{ steps.checks.outcome }}" = success ] && [ ! -s "$RUNNER_TEMP/core.diff" ] && [ ! -s "$RUNNER_TEMP/timeouts.diff" ]; then
-            gh workflow run ci.yml --ref "$branch"
+          if [ "${{ steps.checks.outcome }}" = success ] && [ ! -s "$RUNNER_TEMP/contract.diff" ]; then
+            gh workflow run ci.yml --ref "$BRANCH"
             gh pr merge "$pr" --auto --merge
           fi

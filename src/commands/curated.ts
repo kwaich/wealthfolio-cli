@@ -20,8 +20,7 @@ import {
 type AccountScope =
   | { type: "all" }
   | { type: "account"; accountId: string }
-  | { type: "portfolio"; portfolioId: string }
-  | { type: "accounts"; accountIds: string[] };
+  | { type: "portfolio"; portfolioId: string };
 
 interface AllocationTarget {
   id: string;
@@ -87,9 +86,10 @@ export function registerCurated(program: Command): void {
       "account the new money arrives in (default: the target's account, if it has one)",
     )
     .addOption(
-      new Option("--mode <mode>", "plan scenario")
-        .choices(["invest_cash", "rebalance"])
-        .default("invest_cash"),
+      new Option("--mode <mode>", "plan scenario (default: invest_cash)").choices([
+        "invest_cash",
+        "rebalance",
+      ]),
     )
     .option("--asset <id>", "limit the plan to this asset; repeat for more", collect)
     .option("--holdings", "include holdings in the drift report")
@@ -100,19 +100,23 @@ export function registerCurated(program: Command): void {
           target?: string;
           cash?: number;
           account?: string;
-          mode: string;
+          mode?: string;
           asset?: string[];
           holdings?: boolean;
           full?: boolean;
         },
         cmd: Command,
       ) => {
+        if (opts.cash === undefined && (opts.mode || opts.account || opts.asset)) {
+          throw new UsageError("--mode, --account and --asset shape the plan. Add --cash.");
+        }
         const client = open(cmd);
         const targets = await client.invoke<AllocationTarget[]>("list_allocation_targets");
         const active = targets.filter((t) => !t.archivedAt);
         let target: AllocationTarget | undefined;
         if (opts.target) {
-          target = targets.find((t) => t.id === opts.target || t.name === opts.target);
+          const wanted = (t: AllocationTarget) => t.id === opts.target || t.name === opts.target;
+          target = active.find(wanted) ?? targets.find(wanted);
           if (!target)
             throw new UsageError(`No allocation target ${opts.target}.`, listTargets(active));
         } else if (active.length === 1) {
@@ -122,7 +126,7 @@ export function registerCurated(program: Command): void {
             active.length === 0
               ? "No active allocation targets. Create one in the app first."
               : "Several allocation targets. Pick one with --target.",
-            active.length ? listTargets(active) : undefined,
+            listTargets(active),
           );
         }
         const filter = targetFilter(target!);
@@ -143,7 +147,7 @@ export function registerCurated(program: Command): void {
           }
           result.plan = await client.invoke("generate_calculated_adjustments", {
             targetId: target!.id,
-            mode: opts.mode,
+            mode: opts.mode ?? "invest_cash",
             rule: "current_holding_proportions",
             cash: { trackedCashToUse: 0, externalContribution: { [accountId]: opts.cash } },
             selectedAccountIds: [accountId],
@@ -193,12 +197,8 @@ export function registerCurated(program: Command): void {
         const report = await client.invoke<Record<string, unknown>>("get_spending_report", {
           request,
         });
-        if (!opts.full) {
-          // One row per day and per day and category: most of a long range's size.
-          delete report.byDay;
-          delete report.byDayByCategory;
-        }
-        output(cmd, report);
+        // One row per day and per day and category: most of a long range's size.
+        output(cmd, opts.full ? report : omit(report, "byDay", "byDayByCategory"));
       },
     );
 
@@ -208,10 +208,7 @@ export function registerCurated(program: Command): void {
     .option("--period <month>", "month as YYYY-MM (default: the server's current month)", monthArg)
     .option("--full", "return the server's {state, computed}, with ids, colours and every category")
     .action(async (opts: { period?: string; full?: boolean }, cmd: Command) => {
-      const budget = await open(cmd).invoke<Budget>(
-        "get_budget",
-        opts.period ? { periodKey: opts.period } : {},
-      );
+      const budget = await open(cmd).invoke<Budget>("get_budget", { periodKey: opts.period });
       output(cmd, opts.full || !budget?.computed ? budget : briefBudget(budget));
     });
 
@@ -279,11 +276,9 @@ interface BudgetCategory {
 }
 
 interface Budget {
-  state: unknown;
   computed: {
     currency: string;
     periodKey: string;
-    fxAsOf?: string | null;
     totals: Record<string, number>;
     groupRows: {
       group: { name: string };
@@ -294,6 +289,8 @@ interface Budget {
       rolloverOut: number;
       remaining: number;
       overspent: boolean;
+      savingsTargetTotal: number;
+      savingsActual: number;
       categories: BudgetCategory[];
     }[];
     ungroupedRows: BudgetCategory[];
@@ -341,6 +338,9 @@ export function briefBudget({ computed }: Budget) {
       remaining: g.remaining,
       overspent: g.overspent,
       ...rollover(g),
+      ...(g.savingsTargetTotal || g.savingsActual
+        ? { savingsTargetTotal: g.savingsTargetTotal, savingsActual: g.savingsActual }
+        : {}),
       categories: briefCategories(g.categories),
     })),
     ungrouped: briefCategories(computed.ungroupedRows),
@@ -348,6 +348,7 @@ export function briefBudget({ computed }: Budget) {
   };
 }
 
-function listTargets(targets: AllocationTarget[]): string {
+function listTargets(targets: AllocationTarget[]): string | undefined {
+  if (targets.length === 0) return undefined;
   return `Targets: ${targets.map((t) => `${t.name} (${t.id})`).join(", ")}`;
 }

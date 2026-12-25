@@ -137,6 +137,35 @@ describe("wf rebalance", () => {
     expect((await run("rebalance", "--mode", "yolo")).code).toBe(2);
   });
 
+  it("picks the active target over an archived one with the same name", async () => {
+    server({
+      "GET /api/v1/allocation-targets": [
+        { id: "old", name: "Core", scopeType: "all", archivedAt: "2026-01-01" },
+        { id: "new", name: "Core", scopeType: "all", archivedAt: null },
+      ],
+    });
+    expect((await run("rebalance", "--target", "Core")).json()).toMatchObject({
+      target: { id: "new" },
+    });
+  });
+
+  it.each([
+    ["--mode", "rebalance"],
+    ["--asset", "x"],
+    ["--account", "a"],
+  ])("refuses %s without --cash", async (...flag) => {
+    const seen = server();
+    const res = await run("rebalance", ...flag);
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("--cash");
+    expect(seen).toHaveLength(0);
+  });
+
+  it("does not print an empty list of targets", async () => {
+    server({ "GET /api/v1/allocation-targets": [] });
+    expect((await run("rebalance", "--target", "x")).stderr).not.toContain("Targets:");
+  });
+
   it("maps target scopes like the web app", () => {
     expect(targetFilter({ id: "", name: "", scopeType: "all" })).toEqual({ type: "all" });
     expect(targetFilter({ id: "", name: "", scopeType: "portfolio", scopeId: "p" })).toEqual({
@@ -173,29 +202,20 @@ describe("wf spending report", () => {
     });
   });
 
-  it("defaults to this month so far", async () => {
+  it.each([
+    ["this month so far", [], "2026-09-30T16:00:00.000Z", "2026-10-18T15:59:59.999Z"],
+    [
+      "the first day of the --to month",
+      ["--to", "2026-01-31"],
+      "2025-12-31T16:00:00.000Z",
+      "2026-01-31T15:59:59.999Z",
+    ],
+  ])("without --from, covers %s", async (_name, args, startDate, endDate) => {
     vi.useFakeTimers({ now: new Date(2026, 9, 18, 12) });
     try {
       const seen = server(SETTINGS);
-      await run("spending", "report");
-      expect(report(seen).body).toEqual({
-        startDate: "2026-09-30T16:00:00.000Z",
-        endDate: "2026-10-18T15:59:59.999Z",
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("starts at the first day of the --to month without --from", async () => {
-    vi.useFakeTimers({ now: new Date(2026, 9, 18, 12) });
-    try {
-      const seen = server(SETTINGS);
-      expect((await run("spending", "report", "--to", "2026-01-31")).code).toBe(0);
-      expect(report(seen).body).toEqual({
-        startDate: "2025-12-31T16:00:00.000Z",
-        endDate: "2026-01-31T15:59:59.999Z",
-      });
+      expect((await run("spending", "report", ...args)).code).toBe(0);
+      expect(report(seen).body).toEqual({ startDate, endDate });
     } finally {
       vi.useRealTimers();
     }
@@ -235,19 +255,22 @@ describe("dayBoundary", () => {
     // London moves to BST at 01:00 UTC on 2025-03-30; the day ends at 22:59:59.999 UTC.
     expect(dayBoundary("2025-03-30", "end", "Europe/London")).toBe("2025-03-30T22:59:59.999Z");
   });
+
+  it("follows the web app where daylight saving skips midnight", () => {
+    expect(dayBoundary("2025-04-25", "start", "Africa/Cairo")).toBe("2025-04-24T22:00:00.000Z");
+    expect(dayBoundary("2025-04-24", "end", "Africa/Cairo")).toBe("2025-04-24T21:59:59.999Z");
+    expect(dayBoundary("2025-04-05", "end", "America/Santiago")).toBe("2025-04-06T03:59:59.999Z");
+  });
 });
 
 describe("wf budget", () => {
-  it("sends periodKey as a query", async () => {
+  it.each([
+    [["--period", "2026-09"], "/api/v1/spending/budget?periodKey=2026-09"],
+    [[], "/api/v1/spending/budget"],
+  ])("sends periodKey as a query only when given: %j", async (args, path) => {
     const seen = server();
-    await run("budget", "--period", "2026-09");
-    expect(seen[0]!.path).toBe("/api/v1/spending/budget?periodKey=2026-09");
-  });
-
-  it("omits periodKey by default", async () => {
-    const seen = server();
-    await run("budget");
-    expect(seen[0]!.path).toBe("/api/v1/spending/budget");
+    await run("budget", ...args);
+    expect(seen[0]!.path).toBe(path);
   });
 
   it("prints computed rows without ids, colours or empty categories unless --full", async () => {
@@ -323,6 +346,34 @@ describe("wf budget", () => {
       income: [],
     });
     expect((await run("budget", "--full")).json()).toEqual(budget);
+  });
+
+  it("keeps each group's savings figures", async () => {
+    const group = {
+      group: { name: "Savings" },
+      plannedTotal: 0,
+      buffer: 0,
+      actual: 0,
+      rolloverIn: 0,
+      rolloverOut: 0,
+      remaining: 0,
+      overspent: false,
+      savingsTargetTotal: 100,
+      savingsActual: 40,
+      categories: [],
+    };
+    const computed = {
+      currency: "USD",
+      periodKey: "2026-09",
+      totals: {},
+      groupRows: [group],
+      ungroupedRows: [],
+      incomeRows: [],
+    };
+    server({ "GET /api/v1/spending/budget": { state: {}, computed } });
+    expect((await run("budget")).json()).toMatchObject({
+      groups: [{ name: "Savings", savingsTargetTotal: 100, savingsActual: 40 }],
+    });
   });
 
   it("rejects a bad month", async () => {

@@ -4,11 +4,10 @@
 // review flag), the mirrored changes on a linked transfer leg, and the refusals
 // (a change that would break a transfer pair, nothing to change). wf only builds
 // the rows and reports what the server says.
-import { readFileSync } from "node:fs";
 import type { Command } from "commander";
 import { globals, open, output } from "../context";
 import { UsageError } from "../errors";
-import { readStdin } from "../prompt";
+import { readFileArg } from "../prompt";
 import { addWaitOptions, withWait, type WaitOptions } from "../wait";
 import { withMcp } from "./agent-token";
 import { collect } from "./args";
@@ -109,8 +108,7 @@ export function rowFromFlags(id: string, opts: UpdateOptions): Record<string, un
   }
   for (const name of opts.clear) {
     const field = clearField(name);
-    if (row[field] === null) continue; // `--clear fee --clear fee`
-    if (row[field] !== undefined) {
+    if (row[field] != null) {
       throw new UsageError(`${field} is both set and cleared.`);
     }
     row[field] = null;
@@ -161,14 +159,7 @@ async function buildRows(
   if (opts.updates !== undefined) {
     rows = parseUpdates(opts.updates, "--updates");
   } else if (opts.updatesFile !== undefined) {
-    const file = opts.updatesFile;
-    let text: string;
-    try {
-      text = file === "-" ? await readStdin() : readFileSync(file, "utf8");
-    } catch (error) {
-      throw new UsageError(`Cannot read ${file}: ${(error as Error).message}`);
-    }
-    rows = parseUpdates(text, file);
+    rows = parseUpdates(await readFileArg(opts.updatesFile), opts.updatesFile);
   } else if (id) {
     rows = [rowFromFlags(id, opts)];
   } else {
@@ -281,6 +272,10 @@ export function registerActivityUpdate(activity: Command): void {
       sub,
       table ? commitTable(commit) : { dryRun: false, ...commit, ...(wait ? { wait } : {}) },
     );
+    // The table has no place for the outcome of the wait.
+    if (table && wait && wait.status !== "complete") {
+      process.stderr.write(`warning: wait ${wait.status}: ${JSON.stringify(wait.error ?? null)}\n`);
+    }
     if (commit.errors.length > 0) process.exitCode = 1;
   });
 }

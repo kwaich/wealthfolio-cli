@@ -36,11 +36,11 @@ function server(store: Raw[], pairs: [string, string][] = []) {
       const id = decodeURIComponent(pairMatch[1]!);
       const pair = pairs.find((p) => p.includes(id));
       if (!pair) return json(null);
-      const toModel = (a: Raw) => ({
+      // The activity model says activityDate and notes, not date and comment.
+      const toModel = ({ date, comment, ...a }: Raw) => ({
         ...a,
-        activityDate: a.date,
-        notes: a.comment,
-        date: undefined,
+        activityDate: date,
+        notes: comment,
       });
       return json({
         transferOut: toModel(byId.get(pair[0])!),
@@ -51,7 +51,6 @@ function server(store: Raw[], pairs: [string, string][] = []) {
       const body = req.body as { id: string; status: string };
       return json({ ...byId.get(body.id), ...body, activityDate: "x", notes: "note" });
     }
-    if (req.method === "DELETE") return json(byId.get(req.path.split("/").pop()!) ?? null);
     return json(null);
   });
 }
@@ -61,10 +60,10 @@ const writes = (seen: Recorded[]) =>
 
 describe("void and restore rules (as the MCP update tools)", () => {
   it.each([
-    ["void", "POSTED", "VOID"],
-    ["restore", "VOID", "POSTED"],
-  ] as const)("%s turns %s into %s", (change, from, to) => {
-    expect(planStatus(change, { id: "a", status: from })).toBe(to);
+    ["void", "POSTED"],
+    ["restore", "VOID"],
+  ] as const)("%s allows %s", (change, from) => {
+    expect(planStatus(change, { id: "a", status: from })).toBeUndefined();
   });
 
   it.each([
@@ -81,9 +80,9 @@ describe("void and restore rules (as the MCP update tools)", () => {
     expect(
       planStatus("void", { id: "a", status: "POSTED" }, { id: "b", status: "DRAFT" }),
     ).toContain("both legs share a status");
-    expect(planStatus("void", { id: "a", status: "POSTED" }, { id: "b", status: "POSTED" })).toBe(
-      "VOID",
-    );
+    expect(
+      planStatus("void", { id: "a", status: "POSTED" }, { id: "b", status: "POSTED" }),
+    ).toBeUndefined();
   });
 
   it("sends the stored required fields and notes, the status, and clears review on void", () => {
@@ -174,7 +173,7 @@ describe("wf activity void / restore", () => {
       rows: { status: string; error?: string; linkedActivity?: { id: string } }[];
     };
     expect(rows.map((r) => r.status)).toEqual(["updated", "invalid", "invalid"]);
-    expect(rows[0]!.linkedActivity!.id).toBe("out");
+    expect(rows[0]!.linkedActivity).toMatchObject({ id: "out", status: "VOID" });
     expect(rows[1]!.error).toContain("already covered by row 0");
     expect(rows[2]!.error).toBe("Activity ghost not found");
     expect(writes(seen)).toHaveLength(1);
@@ -208,7 +207,11 @@ describe("wf activity delete", () => {
     expect(res.json()).toMatchObject({
       dryRun: true,
       rows: [
-        { status: "ready", activity: { id: "out", notes: "note" }, linkedActivity: { id: "in" } },
+        {
+          status: "ready",
+          activity: { id: "out", notes: "note" },
+          linkedActivity: { id: "in", notes: "note" },
+        },
       ],
       summary: { total: 1, ready: 1, activitiesDeleted: 2 },
     });
@@ -300,10 +303,10 @@ describe("wf activity search", () => {
     });
   });
 
-  it("--reviewed sends needsReviewFilter false", async () => {
+  it("--reviewed sends needsReviewFilter false, and asks for 20 rows by default", async () => {
     const seen = mockFetch(() => json({ data: [], meta: {} }));
     await run("activity", "search", "--reviewed");
-    expect((seen[0]!.body as Record<string, unknown>).needsReviewFilter).toBe(false);
+    expect(seen[0]!.body).toMatchObject({ needsReviewFilter: false, pageSize: 20 });
   });
 
   it("rejects an unknown type", async () => {
@@ -311,13 +314,7 @@ describe("wf activity search", () => {
     expect((await run("activity", "search", "--type", "GIFT")).code).toBe(2);
   });
 
-  it("asks for 20 rows by default", async () => {
-    const seen = mockFetch(() => json({ data: [], meta: {} }));
-    await run("activity", "search");
-    expect((seen[0]!.body as Record<string, unknown>).pageSize).toBe(20);
-  });
-
-  it("keeps the main fields and meta", async () => {
+  it("keeps the main fields and meta unless --full", async () => {
     mockFetch(() =>
       json({
         data: [activity("a1", { assetSymbol: "BLOK", idempotencyKey: "k", accountName: "CMC" })],
@@ -340,16 +337,10 @@ describe("wf activity search", () => {
       currency: "USD",
       needsReview: false,
     });
-  });
-
-  it("--full returns every field", async () => {
-    mockFetch(() =>
-      json({ data: [activity("a1", { idempotencyKey: "k" })], meta: { totalRowCount: 1 } }),
-    );
-    const out = (await run("activity", "search", "--full")).json() as {
+    const full = (await run("activity", "search", "--full")).json() as {
       data: Record<string, unknown>[];
     };
-    expect(out.data[0]).toMatchObject({ id: "a1", idempotencyKey: "k", comment: "note" });
+    expect(full.data[0]).toMatchObject({ id: "a1", idempotencyKey: "k", comment: "note" });
   });
 });
 
@@ -428,15 +419,9 @@ describe("reads and health", () => {
   it("--fields refuses an empty list, and ignores inherited properties", async () => {
     mockFetch(() => json([{ id: "h1" }]));
     expect((await run("holdings", "--fields", ",")).code).toBe(2);
-    expect((await run("holdings", "--full", "--fields", "constructor.name,id")).json()).toEqual([
-      { id: "h1" },
-    ]);
-  });
-
-  it("health reads the cached status", async () => {
-    const seen = mockFetch(() => json({ overallSeverity: "INFO", issues: [] }));
-    await run("health");
-    expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /api/v1/health/status"]);
+    // A table shows a column for every key, so an inherited function would appear.
+    const res = await run("--table", "holdings", "--full", "--fields", "constructor,id");
+    expect(res.stdout).toBe("id\n--\nh1\n");
   });
 
   it("health drops diagnostics and the web app's routes unless --full, and keeps fixAction whole", async () => {
@@ -449,7 +434,7 @@ describe("reads and health", () => {
       affectedItems: [{ id: "s1", name: "SAP", symbol: "SAP", route: "/holdings/s1" }],
       diagnostics: [{ code: "X" }],
     };
-    mockFetch(() => json({ overallSeverity: "WARNING", issues: [issue] }));
+    const seen = mockFetch(() => json({ overallSeverity: "WARNING", issues: [issue] }));
     expect((await run("health")).json()).toEqual({
       overallSeverity: "WARNING",
       issues: [
@@ -461,19 +446,28 @@ describe("reads and health", () => {
         },
       ],
     });
+    // The cached status is read; no checks are run.
+    expect(seen.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /api/v1/health/status"]);
     expect((await run("health", "--full")).json()).toEqual({
       overallSeverity: "WARNING",
       issues: [issue],
     });
   });
 
+  it("health slims dismissed issues like the others", async () => {
+    mockFetch(() => json({ issues: [], dismissedIssues: [{ id: "i", diagnostics: [1] }] }));
+    expect((await run("health")).json()).toEqual({ issues: [], dismissedIssues: [{ id: "i" }] });
+  });
+
   it("health --refresh runs the checks in the app's configured timezone", async () => {
     const seen = mockFetch((req) =>
-      req.path === "/api/v1/settings" ? json({ timezone: "Asia/Hong_Kong" }) : json({ issues: [] }),
+      req.path === "/api/v1/settings"
+        ? json({ timezone: "Pacific/Chatham" })
+        : json({ issues: [] }),
     );
     await run("health", "--refresh");
     const check = seen.find((r) => r.path === "/api/v1/health/check")!;
     expect(check.method).toBe("POST");
-    expect(check.headers["x-client-timezone"]).toBe("Asia/Hong_Kong");
+    expect(check.headers["x-client-timezone"]).toBe("Pacific/Chatham");
   });
 });

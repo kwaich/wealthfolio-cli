@@ -1,5 +1,5 @@
 import type { Command } from "commander";
-import { intArg } from "./commands/args";
+import { intUpTo } from "./commands/args";
 import { watchPortfolio, type WaitResult } from "./events";
 
 export interface WaitOptions {
@@ -7,11 +7,14 @@ export interface WaitOptions {
   waitTimeout: number;
 }
 
+// setTimeout overflows above 2^31 ms and fires at once.
+const maxSeconds = intUpTo(2_147_483);
+
 /** Adds --wait and --wait-timeout to a command that triggers a portfolio job. */
 export function addWaitOptions(cmd: Command): Command {
   return cmd
     .option("--wait", "wait until the server has recalculated the portfolio")
-    .option("--wait-timeout <seconds>", "give up waiting after this many seconds", intArg, 300);
+    .option("--wait-timeout <seconds>", "give up waiting after this many seconds", maxSeconds, 300);
 }
 
 /**
@@ -29,18 +32,13 @@ export async function withWait<T>(
 ): Promise<{ result: T; wait?: WaitResult }> {
   if (!opts.wait) return { result: await write() };
   const watch = await watchPortfolio();
-  let result: T;
   try {
-    result = await write();
-  } catch (error) {
+    const result = await write();
+    if (!wrote(result)) return { result };
+    const wait = await watch.done(opts.waitTimeout * 1000);
+    if (wait.status !== "complete") process.exitCode = 1;
+    return { result, wait };
+  } finally {
     watch.close();
-    throw error;
   }
-  if (!wrote(result)) {
-    watch.close();
-    return { result };
-  }
-  const wait = await watch.done(opts.waitTimeout * 1000);
-  if (wait.status !== "complete") process.exitCode = 1;
-  return { result, wait };
 }

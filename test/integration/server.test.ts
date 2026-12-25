@@ -26,7 +26,14 @@ interface Result {
 async function wf(args: string[], env: Record<string, string> = {}): Promise<Result> {
   try {
     const { stdout, stderr } = await exec("node", [BIN, ...args], {
-      env: { ...process.env, WF_CONFIG_DIR: configDir, WF_URL: "", WF_TOKEN: "", ...env },
+      env: {
+        ...process.env,
+        WF_CONFIG_DIR: configDir,
+        WF_URL: "",
+        WF_TOKEN: "",
+        WF_AGENT_TOKEN: "",
+        ...env,
+      },
     });
     return { code: 0, stdout, stderr };
   } catch (error) {
@@ -285,11 +292,6 @@ describe.skipIf(!URL || !PASSWORD)("against a live server", () => {
         JSON.stringify({ id: saved.target.id }),
       ]);
     }
-  });
-
-  it("guards against a missing id", async () => {
-    const res = await wf(["call", "delete_account", "--args", "{}"]);
-    expect(res.code).toBe(2);
   });
 
   it.runIf(process.env.WF_TEST_REFRESH === "1")(

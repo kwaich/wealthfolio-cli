@@ -34,10 +34,6 @@ function getTransport(): Transport {
   return current;
 }
 
-export function joinUrl(baseUrl: string, path: string): string {
-  return baseUrl.replace(/\/+$/, "") + (path.startsWith("/") ? path : `/${path}`);
-}
-
 /** Reads `name=value` pairs out of Set-Cookie headers. Empty values mean "cleared". */
 export function parseSetCookies(headers: Headers): Map<string, string> {
   const out = new Map<string, string>();
@@ -85,7 +81,7 @@ export async function send(
   if (scoped && state.scopeId) headers.set(PROFILE_SCOPE_HEADER, state.scopeId);
   if (state.browserId) headers.set("cookie", `${BROWSER_COOKIE}=${state.browserId}`);
 
-  const url = joinUrl(state.baseUrl, path);
+  const url = state.baseUrl + path;
   let response: Response;
   try {
     response = await fetch(url, { ...init, headers });

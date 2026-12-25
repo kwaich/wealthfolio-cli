@@ -19,7 +19,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 : "${WF_TEST_URL:?Run: eval \"\$(scripts/test-server.sh up)\"}"
 : "${WF_TEST_PASSWORD:?Run: eval \"\$(scripts/test-server.sh up)\"}"
 export WF_CONFIG_DIR="${WF_BENCH_CONFIG_DIR:-$ROOT/.bench}"
-mkdir -p "$WF_CONFIG_DIR"
 wf() { node "$ROOT/dist/wf.js" "$@"; }
 id() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).id))'; }
 

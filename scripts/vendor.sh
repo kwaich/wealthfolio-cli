@@ -57,13 +57,11 @@ fi
 
 DEST="$ROOT/vendor/upstream/$TAG"
 rm -rf "$ROOT/vendor/upstream"
-mkdir -p "$DEST/adapters"
 for f in "${FILES[@]}"; do
   mkdir -p "$(dirname "$DEST/adapters/$f")"
   cp "$WORK/$SRC_DIR/$f" "$DEST/adapters/$f"
 done
 
-rm -f "$ROOT/$TIMEOUTS"
 mkdir -p "$ROOT/config"
 cp "$WORK/$TIMEOUTS" "$ROOT/$TIMEOUTS"
 

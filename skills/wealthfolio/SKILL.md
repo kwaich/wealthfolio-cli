@@ -14,8 +14,9 @@ code you can act on.
 1. **Preview, show, confirm, then write.** Every write that has `--dry-run`
    gets one first. Show the user what will change, in plain terms, and wait
    for a yes before you run it without `--dry-run`. This covers
-   `activity update`, `delete`, `void` and `restore`. For a raw `wf call` that
-   writes (create, update, delete), describe the payload and get a yes first.
+   `activity update`, `delete`, `void` and `restore`. `alt-asset value` and a raw
+   `wf call` that writes have no `--dry-run`: describe the write and get a yes
+   first.
 2. **Never open the SQLite database.** Direct writes skip the recalculation
    and can break the database. Use `wf` only.
 3. **Never print or store secrets.** That covers the password, `WF_TOKEN`,
@@ -25,19 +26,17 @@ code you can act on.
    `wf activity search`. Never guess an id.
 5. **Add `--wait` to writes when you read right after.** Without it, the
    server recalculates in the background and your next read can be stale.
-6. **Read as JSON, without `--table`.** `--table` cuts long values and nested
-   fields, so you can lose data. Fetch JSON, then summarise or
-   format it yourself, even when the user asks to see the data. Use `--table`
+6. **Read as JSON.** `--table` cuts long values and nested fields, so use it
    only when the user asks for a table.
 
 ## Exit codes
 
-| Code | Meaning                            | What to do                                                                           |
-| ---- | ---------------------------------- | ------------------------------------------------------------------------------------ |
-| 0    | OK                                 |                                                                                      |
-| 1    | Server error, or a row was refused | Read stderr, or the `error` field of each row                                        |
-| 2    | Bad usage                          | Fix the flags or the payload. Run `wf <cmd> --help` or `wf schema <command>`         |
-| 3    | Auth                               | Run `wf status`. Ask the user to log in or unlock the profile. Don't retry in a loop |
+| Code | Meaning                                      | What to do                                                                           |
+| ---- | -------------------------------------------- | ------------------------------------------------------------------------------------ |
+| 0    | OK                                           |                                                                                      |
+| 1    | Server error, refused row or failed `--wait` | Read stderr, `rows[].error` or `errors[].message`                                    |
+| 2    | Bad usage                                    | Fix the flags or the payload. Run `wf <cmd> --help` or `wf schema <command>`         |
+| 3    | Auth                                         | Run `wf status`. Ask the user to log in or unlock the profile. Don't retry in a loop |
 
 The server allows 5 logins per minute. One failed login is enough to stop and
 ask.
@@ -73,10 +72,9 @@ wf rebalance --cash 5000             # plus a plan to invest 5000 of new money; 
 
 - `activity search` returns `{data, meta}`. `meta.totalRowCount` says whether
   to fetch the next `--page` (pages start at 0).
-- Amounts are decimal strings, such as `"1001.5"`. Keep them as strings. Don't
-  round them.
+- Activity amounts are decimal strings, such as `"1001.5"`; holdings and budget
+  amounts are numbers. Don't round them.
 - Dates are `YYYY-MM-DD` or RFC 3339.
-- Add `--table` only when the user asks for a table (rule 6).
 - `wf holdings` returns one flat row per holding: `assetId`, `symbol`,
   `quantity`, `price` (in `currency`), and `marketValue`, `costBasis`,
   `unrealizedGain`, `totalGain`, `totalGainPct`, `dayChangePct` and `weight`
@@ -85,21 +83,23 @@ wf rebalance --cash 5000             # plus a plan to invest 5000 of new money; 
   total across all accounts, with `sourceAccountIds`. Pass `--account` when the
   question is about one account.
 - Add `--fields a,b` to any command to keep only those fields of each row,
-  for example `wf holdings --fields symbol,marketValue,weight`.
+  for example `wf holdings --fields symbol,marketValue,weight`. It does not filter
+  the `rows` of a write's output.
 - `activity search` returns 20 rows by default, each with only `id`, `accountId`,
   `assetId`, `assetSymbol`, `activityType`, `subtype`, `status`, `date`,
   `quantity`, `unitPrice`, `amount`, `fee`, `currency`, `fxRate` and
   `needsReview`. Raise `--page-size` only when the user wants more. Add
   `--full` when you need `comment`, `source*`, `tax` or `accountName`; full rows
   are around 1 KB each.
-- `wf commands` lists names only. Add `--filter <word>` for method, path and payload.
 - A holding's `fxRate` is the current rate; an activity's `fxRate` is the rate
   it was recorded at.
 - `wf spending report` defaults to this month. It returns `current` and
   `prior` totals (`income`, `outflow`, `saved`, `net`) and breakdowns by
   category. Add `--full` for the per-day totals. `--account <id>` repeats.
+- `wf rebalance` takes `--account`, `--mode` and `--asset` only with `--cash`.
 - `wf budget` returns `totals`, `groups` (each with `planned`, `actual`,
-  `remaining`, `overspent` and its `categories`), `ungrouped` and `income`.
+  `remaining`, `overspent` and its `categories`), `ungrouped` and `income`. A group
+  with savings categories also has `savingsTargetTotal` and `savingsActual`.
   Categories with no target and no spending are left out. Zero totals with no
   categories mean no budget is set up for that month; say so instead of
   reporting zero spending. `--full` returns the server's `{state, computed}`.
@@ -134,15 +134,14 @@ wf call create_activity --wait --args '{"activity":{
   `assetId`.
 
 Cash activities (`DEPOSIT`, `WITHDRAWAL`, `DIVIDEND`, `INTEREST`, `FEE`) take
-`amount` and no quantity. The output is `{result, wait}`. When
-`wait.status` is not `complete`, the write still happened; say so.
+`amount` and no quantity. With `--wait`, the output is `{result, wait}`.
 
 ### Correct an activity
 
 `wf activity update` uses the server's own update rules. It needs an agent
-token, made once by the user: `wf agent-token create`. The server must also
-run with `WF_MCP_ENABLED=true`. If you get exit 3 with "No agent access
-token", ask the user to create one.
+token the user makes with `wf agent-token create`; it expires after 90 days by
+default. The server must also run with `WF_MCP_ENABLED=true`. If you get exit 3
+with "No agent access token", ask the user to create one.
 
 ```sh
 wf activity update <id> --unit-price 110 --dry-run
@@ -160,14 +159,14 @@ wf activity update <id> --unit-price 110 --wait
 
 - Name only the fields that change. `--clear fee` sets an optional field to
   null.
-- `--asset` takes an asset id, not a symbol. Find the id in `wf holdings`
-  or in the activity, as `assetId`.
+- `--asset` takes an asset id (`assetId`), not a symbol.
 - `--approve` takes an activity out of the review queue. A draft becomes
   posted.
 - For a batch, use `--updates '[{"activityId":"a","fee":"1"},...]'` or
   `--updates-file`. The limit is 100 rows.
-- A row with `status: "invalid"` was refused, and its `error` says why. Pass
-  that on to the user; don't work around it. For example, a linked transfer
+- A preview marks a refused row `status: "invalid"`, with an `error`. A commit
+  returns `{updated, errors}`, and `errors[].message` says why a row was
+  refused. Pass that on to the user; don't work around it. For example, a linked transfer
   must be unlinked before its account or currency can change.
 
 ### Remove an activity from the portfolio
@@ -199,9 +198,7 @@ wf alt-asset value <assetId> 450000 --date 2026-10-01 --wait   # property, car, 
 
 ### Accounts, goals and other records
 
-These have no curated command and no `--dry-run`. Use `wf call` with the
-schema, and treat each one as a raw write under rule 1: show the exact payload
-and get a yes first.
+These have no curated command. Use `wf call`, under rule 1.
 
 ```sh
 wf schema create_account             # fields the web app sends
@@ -224,8 +221,8 @@ account; it can't be undone.
   again." or "The operation could not be completed.": the server refused but
   doesn't say why. Check the payload against `wf schema <command>` once. If it
   matches, stop and tell the user what you sent. The cause is usually server
-  state, not the payload: `wf rebalance --mode rebalance`, for example, fails
-  this way when the target doesn't allow sells.
+  state, not the payload: `wf rebalance --cash <n> --mode rebalance`, for
+  example, fails this way when the target doesn't allow sells.
 - **Exit 2 with "Refusing to send ... a required payload key is missing"**:
   an id in the payload is missing or misspelled.
 - **`wait.status` is `error` or `timeout`**: the write happened, but the

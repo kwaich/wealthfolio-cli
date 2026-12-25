@@ -8,12 +8,9 @@
     "strict": true,
     "noEmit": true,
     "isolatedModules": true,
-    "esModuleInterop": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "allowImportingTsExtensions": true,
-    "forceConsistentCasingInFileNames": true,
-    "baseUrl": ".",
     "paths": {
       "@/features/profiles/session": ["./src/shims/session.ts"],
       "@/lib/auth-token": ["./src/shims/auth-token.ts"],

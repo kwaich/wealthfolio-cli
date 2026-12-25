@@ -1,8 +1,18 @@
+import { readFileSync } from "node:fs";
 import { text } from "node:stream/consumers";
 import { UsageError } from "./errors";
 
 /** Reads all of stdin as text. */
 export const readStdin = (): Promise<string> => text(process.stdin);
+
+/** Reads a file, or stdin for "-". */
+export async function readFileArg(file: string): Promise<string> {
+  try {
+    return file === "-" ? await readStdin() : readFileSync(file, "utf8");
+  } catch (error) {
+    throw new UsageError(`Cannot read ${file}: ${(error as Error).message}`);
+  }
+}
 
 /** Reads a secret from the terminal without echo. Refuses when stdin is not a TTY. */
 async function promptSecret(label: string): Promise<string> {
@@ -47,7 +57,8 @@ export async function getSecret(opts: {
 }): Promise<string> {
   const fromEnv = process.env[opts.envVar];
   if (fromEnv) return fromEnv;
-  if (opts.fromStdin) {
+  // Typed at a terminal, the password goes to the prompt, which does not echo.
+  if (opts.fromStdin && !process.stdin.isTTY) {
     const text = (await readStdin()).replace(/\r?\n$/, "");
     if (!text) throw new UsageError("--password-stdin got an empty value.");
     return text;

@@ -54,13 +54,10 @@ COMMANDS=(
 
 # Bytes on stdout, or "exit N" when the command fails.
 measure() {
-  local bin=$1 out code
+  local bin=$1 out
   shift
-  set +e
-  out="$(node "$bin" "$@" 2>/dev/null | wc -c)"
-  code=${PIPESTATUS[0]}
-  set -e
-  if [ "$code" != 0 ]; then echo "exit $code"; else echo "$out"; fi
+  # pipefail: a failed command makes the substitution exit with its code.
+  if out="$(node "$bin" "$@" 2>/dev/null | wc -c)"; then echo "$out"; else echo "exit $?"; fi
 }
 
 cell() { case $1 in exit*) echo "$1" ;; *) echo "$1 (~$(($1 / 4)))" ;; esac; }

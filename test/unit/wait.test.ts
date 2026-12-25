@@ -6,22 +6,11 @@ useTempConfig();
 
 const encoder = new TextEncoder();
 
-/** An SSE response that sends `chunks`, each after `gapMs`, then stays open. */
-function sse(chunks: string[], gapMs = 5): Response {
-  let timer: NodeJS.Timeout | undefined;
+/** An SSE response that sends `chunks`, then stays open. */
+function sse(chunks: string[]): Response {
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      let i = 0;
-      const next = () => {
-        if (i < chunks.length) {
-          controller.enqueue(encoder.encode(chunks[i++]));
-          timer = setTimeout(next, gapMs);
-        }
-      };
-      timer = setTimeout(next, gapMs);
-    },
-    cancel() {
-      clearTimeout(timer);
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
     },
   });
   return new Response(body, { headers: { "content-type": "text/event-stream" } });
@@ -58,9 +47,9 @@ describe("parseSse", () => {
   });
 });
 
-function server(events: string[], gapMs?: number) {
+function server(events: string[]) {
   return mockFetch((req: Recorded) => {
-    if (req.path === "/api/v1/events/stream") return sse(events, gapMs);
+    if (req.path === "/api/v1/events/stream") return sse(events);
     if (req.path === "/api/v1/activities") return json({ id: "new" });
     return json(null);
   });
@@ -112,11 +101,17 @@ describe("--wait", () => {
   });
 
   it("times out with exit 1, after the write", async () => {
-    const seen = server([": keep-alive\n\n"], 5);
+    const seen = server([": keep-alive\n\n"]);
     const res = await run(...createArgs, "--wait", "--wait-timeout", "0");
     expect(res.code).toBe(1);
     expect(res.json()).toMatchObject({ result: { id: "new" }, wait: { status: "timeout" } });
     expect(seen.some((r) => r.path === "/api/v1/activities")).toBe(true);
+  });
+
+  it("refuses an out-of-range --wait-timeout", async () => {
+    const seen = server([]);
+    expect((await run(...createArgs, "--wait", "--wait-timeout", "3000000")).code).toBe(2);
+    expect(seen).toHaveLength(0);
   });
 
   it("refuses --wait on a read command", async () => {
@@ -194,6 +189,14 @@ describe("wf schema", () => {
     expect(info.payloadType).toBeUndefined();
   });
 
+  it("shows the payload key of merge_category", async () => {
+    for (const name of ["merge_category", "review_category_merge"]) {
+      expect((await run("schema", name)).json()).toMatchObject({
+        payload: expect.stringContaining("request"),
+      });
+    }
+  });
+
   it("exits 2 for an unknown command", async () => {
     expect((await run("schema", "nope")).code).toBe(2);
   });
@@ -217,5 +220,25 @@ describe("--wait auth failures", () => {
     const res = await run(...createArgs, "--wait");
     expect(res.code).toBe(3);
     expect(res.stderr).toContain("wf profile list");
+  });
+
+  it("a locked profile exits 3, though aborting the stream breaks its body", async () => {
+    mockFetch(
+      ({ signal }) =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              signal!.addEventListener("abort", () => c.error(new Error("aborted")));
+              setTimeout(() => {
+                if (signal!.aborted) return;
+                c.enqueue(encoder.encode("PROFILE_LOCKED: unlock"));
+                c.close();
+              }, 5);
+            },
+          }),
+          { status: 423 },
+        ),
+    );
+    expect((await run(...createArgs, "--wait")).code).toBe(3);
   });
 });

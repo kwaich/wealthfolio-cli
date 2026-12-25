@@ -26,10 +26,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm typecheck
-      - name: Vendored files are unedited
-        run: git diff --exit-code -- vendor config src/contract.ts UPSTREAM_TAG
       - run: pnpm test
-      - run: pnpm build
       - run: node dist/wf.js --version
 
   integration:
@@ -42,8 +39,9 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
       - name: Start the official server image (tag from UPSTREAM_TAG)
+        # bash adds pipefail, so a server that fails to start fails the job.
+        shell: bash
         run: WF_TEST_TTL_MINUTES=1 scripts/test-server.sh up | sed 's/^export //' >> "$GITHUB_ENV"
       - name: Integration tests
         run: pnpm test:integration

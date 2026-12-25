@@ -42,12 +42,11 @@ function describe(statements) {
       else if (/^payload\s*\?\?\s*\{\s*\}$/.test(text))
         hints.push(`optional ${flat(n.type.getText(source))}`);
     }
-    if (
-      ts.isCallExpression(n) &&
-      n.expression.getText(source) === "JSON.stringify" &&
-      n.arguments[0]?.getText(source) === "payload"
-    ) {
-      hints.push("object, sent as the request body");
+    if (ts.isCallExpression(n) && n.expression.getText(source) === "JSON.stringify") {
+      const arg = n.arguments[0]?.getText(source);
+      if (arg === "payload") hints.push("object, sent as the request body");
+      const key = arg?.match(/^payload\?\.(\w+)$/)?.[1];
+      if (key) hints.push(`{ ${key}: unknown }`);
     }
     ts.forEachChild(n, visit);
   };

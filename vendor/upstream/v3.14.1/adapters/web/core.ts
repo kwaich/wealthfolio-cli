@@ -374,6 +374,8 @@ export const COMMANDS: CommandMap = {
   get_synced_accounts: { method: "GET", path: "/connect/synced-accounts" },
   get_institutions: { method: "GET", path: "/institutions" },
   create_institution: { method: "POST", path: "/institutions" },
+  rename_institution: { method: "PUT", path: "/institutions" },
+  delete_institution: { method: "DELETE", path: "/institutions" },
   get_broker_sync_states: { method: "GET", path: "/connect/sync-states" },
   get_broker_ingest_states: { method: "GET", path: "/connect/sync-states" },
   get_import_runs: { method: "GET", path: "/connect/import-runs" },
@@ -636,6 +638,7 @@ export const invoke = async <T>(command: string, payload?: Record<string, unknow
         filter?: { type: string; accountId?: string; portfolioId?: string; accountIds?: string[] };
         startDate?: string;
         endDate?: string;
+        includeLiabilities?: boolean;
       };
       if (p?.filter) {
         url = `${API_PREFIX}/valuations/history/query`;
@@ -644,6 +647,7 @@ export const invoke = async <T>(command: string, payload?: Record<string, unknow
           filter: p.filter,
           startDate: p.startDate,
           endDate: p.endDate,
+          includeLiabilities: p.includeLiabilities,
         });
         break;
       }
@@ -656,11 +660,12 @@ export const invoke = async <T>(command: string, payload?: Record<string, unknow
       break;
     }
     case "get_latest_valuations": {
-      const p = payload as { accountIds?: string[] };
+      const p = payload as { accountIds?: string[]; includeLiabilities?: boolean };
       const params = new URLSearchParams();
       if (Array.isArray(p?.accountIds)) {
         for (const id of p.accountIds) params.append("accountIds[]", id);
       }
+      if (p?.includeLiabilities) params.set("includeLiabilities", "true");
       const qs = params.toString();
       if (qs) url += `?${qs}`;
       break;
@@ -2097,6 +2102,17 @@ export const invoke = async <T>(command: string, payload?: Record<string, unknow
     case "create_institution":
       body = JSON.stringify(payload);
       break;
+    case "rename_institution": {
+      const { id, name } = payload as { id: string; name: string };
+      url += `/${encodeURIComponent(id)}`;
+      body = JSON.stringify({ name });
+      break;
+    }
+    case "delete_institution": {
+      const { id } = payload as { id: string };
+      url += `/${encodeURIComponent(id)}`;
+      break;
+    }
     case "recalculate_loan":
     case "calculate_loan":
     case "create_alternative_asset": {

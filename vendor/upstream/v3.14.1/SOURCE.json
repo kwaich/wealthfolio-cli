@@ -1,9 +1,9 @@
 {
   "repo": "https://github.com/wealthfolio/wealthfolio",
-  "tag": "v3.14.0",
-  "commit": "f6b68c2515c666d6e576215373118621af8c91e0",
+  "tag": "v3.14.1",
+  "commit": "60ce4477a90067bbe70ace3e4b3af031a171a3b8",
   "files": {
-    "apps/frontend/src/adapters/web/core.ts": "0bf035e1934a2ecee046da42dc7b5ad078c572665b587ae0a7a4cf4b3805ca3c",
+    "apps/frontend/src/adapters/web/core.ts": "443384b99064f1d1701ca19c0c9ecd4775de25450cdd63a6f002e0e4f82eed72",
     "apps/frontend/src/adapters/web/export-options.ts": "80c09774cc61f62f6a23af59c113bef3f7eb83ad264524dcd86141abc1f057df",
     "apps/frontend/src/adapters/invoke-timeout.ts": "9f5ca0370044d038f4e97c945532ef1bbcd6f0c101cb4411305e9d2194b09f71",
     "config/timeouts.json": "fbeb5059dbcfe0c860dab34eb825b2959c60b9e099aca5cb169347368ea806d7"
